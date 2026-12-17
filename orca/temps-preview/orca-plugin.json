@@ -1,0 +1,66 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "temps-preview",
+  "name": "Temps Preview",
+  "version": "0.1.0",
+  "description": "See the Temps preview for the branch you're on, deploy or roll back, and send build failures and runtime errors straight to your agent.",
+  "author": {
+    "name": "Temps",
+    "url": "https://temps.sh"
+  },
+  "homepage": "https://temps.sh",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "temps-preview",
+        "title": "Temps",
+        "icon": "rocket",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "Temps server URL",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://temps.example.com",
+        "description": "Where your Temps dashboard runs. The API token is entered in the Temps panel and kept in encrypted secrets."
+      },
+      {
+        "key": "projectSlug",
+        "title": "Project slug",
+        "type": "string",
+        "default": "",
+        "placeholder": "Guessed from the git remote when empty",
+        "description": "The Temps project this repository deploys to."
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "temps-ade-plugins",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "bun test && bun run test:orca",
+    "test:orca": "cd orca/temps-preview && orca plugin validate . && orca plugin test . && orca plugin check .",
+    "test:paseo-e2e": "cd paseo/temps-preview && bun test/e2e.daemon.ts",
+    "sync-client": "node scripts/sync-client.mjs",
+    "typecheck": "cd packages/temps-client && tsc -p . --noEmit && cd ../../orca/temps-preview && tsc -p . --noEmit && cd ../../paseo/temps-preview && tsc -p ."
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "24",
+    "typescript": "^5.6.0"
+  }
+}

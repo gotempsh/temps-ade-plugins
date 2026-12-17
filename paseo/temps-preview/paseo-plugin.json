@@ -1,0 +1,6 @@
+{
+  "id": "temps-preview",
+  "name": "Temps Preview",
+  "description": "See the Temps preview for a workspace's branch, deploy or roll back, and send build failures and runtime errors to your agent.",
+  "requirements": { "paseo": ">=0.21.6" }
+}

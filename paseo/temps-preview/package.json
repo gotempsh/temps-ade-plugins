@@ -1,0 +1,31 @@
+{
+  "name": "@temps-ade/paseo-temps-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Temps preview status, deploys and errors for Paseo workspaces.",
+  "license": "MIT",
+  "files": [
+    "paseo-plugin.json",
+    "index.client.tsx",
+    "index.server.ts",
+    "client",
+    "server",
+    "shared",
+    "OVERVIEW.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.21.6",
+    "@getpaseo/client": "0.21.6",
+    "@getpaseo/protocol": "0.21.6",
+    "zod": "4.6.7",
+    "react": "^19.1.0",
+    "@types/react": "^19.1.0",
+    "react-native": "^0.81.5",
+    "typescript": "^5.6.0",
+    "@types/bun": "latest"
+  }
+}

@@ -1,0 +1,3 @@
+[test]
+# Orca harness tests (orca/*/src/*.test.ts*) run under `orca plugin test`, not Bun.
+pathIgnorePatterns = ["orca/*/src/**"]

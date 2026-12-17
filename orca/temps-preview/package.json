@@ -1,0 +1,12 @@
+{
+  "name": "@temps-ade/orca-temps-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "orca plugin validate .",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "orca plugin test .",
+    "check": "orca plugin check ."
+  }
+}
