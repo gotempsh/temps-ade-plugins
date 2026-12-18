@@ -144,6 +144,23 @@ export const overviewView = z.object({
     .object({ visitors: z.number(), pageViews: z.number(), visits: z.number(), bounceRate: z.number().nullable(), trend: z.number().nullable() })
     .nullable(),
   topPages: z.array(z.object({ path: z.string(), views: z.number() })),
+  traffic: z
+    .object({
+      visitors: z.number(),
+      sessions: z.number(),
+      pages: z.number(),
+      returning: z.number().nullable(),
+      hourly: z.array(z.object({ at: z.number(), count: z.number() })),
+      breakdowns: z.array(
+        z.object({
+          key: z.enum(['pages', 'referrers', 'channels', 'locations', 'browsers', 'devices']),
+          title: z.string(),
+          items: z.array(z.object({ value: z.string(), count: z.number(), percentage: z.number() })),
+          url: z.string(),
+        }),
+      ),
+    })
+    .nullable(),
   vitals: z.array(vital).nullable(),
   slowPages: z.array(z.object({ path: z.string(), vitals: z.array(vital), events: z.number() })),
   errors: z.object({ open: z.number(), events: z.number(), top: z.array(errorItem) }).nullable(),

@@ -1,12 +1,12 @@
 // What every ADE panel needs from Temps, independent of the host. Each plugin supplies an
 // InstanceStore (its Temps instances, their tokens, and per-repository choices) and the
 // workspace's branch and checkout path.
-import { TempsApiError, TempsClient, phaseOf } from './client'
+import { TempsApiError, TempsClient, phaseOf, type InsightWindow } from './client'
 import { VITAL_NAMES, clipPrompt, errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, formatSpeedTask, formatTracesTask, phaseLabel, rateVital, showVital, summarize, type VitalName } from './format'
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus, ErrorGroup, Project, TraceSummary } from './types'
-import type { TempsDeploymentItem, TempsDomain, TempsErrorItem, TempsInstancesView, TempsOverview, TempsProjectItem, TempsProjectPage, TempsScope, TempsSetupNeed, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './view'
+import type { TempsBreakdown, TempsDeploymentItem, TempsDomain, TempsTraffic, TempsErrorItem, TempsInstancesView, TempsOverview, TempsProjectItem, TempsProjectPage, TempsScope, TempsSetupNeed, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -48,6 +48,24 @@ const PROJECTS_TTL_MS = 5 * 60_000
 
 /** "owner/repo", lowercased, from any remote or clone URL form; null when it has no owner. */
 /** A timestamp from Temps as epoch milliseconds: servers send ms, seconds, numeric strings or ISO dates. */
+const HOUR = 3_600_000
+
+/** Visitors per hour across the window, with hours Temps left out as zero. */
+export function fillHours(points: { date: string; count: number }[], start: number, end: number): { at: number; count: number }[] {
+  const by = new Map<number, number>()
+  for (const p of points) {
+    const at = toMillis(p.date)
+    if (at) by.set(Math.floor(at / HOUR) * HOUR, (by.get(Math.floor(at / HOUR) * HOUR) ?? 0) + (p.count ?? 0))
+  }
+  const first = Math.ceil(start / HOUR) * HOUR
+  const inside = [...by.keys()].some((at) => at >= first && at <= end)
+  // Clocks that disagree with Temps: show the hours as given rather than an empty window.
+  if (!inside) return [...by].sort((a, b) => a[0] - b[0]).map(([at, count]) => ({ at, count }))
+  const out: { at: number; count: number }[] = []
+  for (let at = first; at <= end; at += HOUR) out.push({ at, count: by.get(at) ?? 0 })
+  return out
+}
+
 export function toMillis(v: unknown): number | null {
   if (v == null || v === '') return null
   const n = typeof v === 'number' ? v : /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : Date.parse(String(v))
@@ -643,6 +661,7 @@ export class TempsService {
       links,
       visitors: null,
       topPages: [],
+      traffic: null,
       vitals: null,
       slowPages: [],
       errors: null,
@@ -682,6 +701,9 @@ export class TempsService {
       r.client.pagePaths(s.project.id, w, 5).then((p) => {
         out.topPages = (p.page_paths ?? []).map((x) => ({ path: String(x.page_path ?? ''), views: num(x.page_view_count) })).filter((x) => x.path)
       }, () => {}),
+      this.traffic(r.client, s.project.id, w, links.analytics).then((t) => {
+        out.traffic = t
+      }, () => {}),
       r.client.performanceMetrics(s.project.id, w).then((m) => {
         out.vitals = p75Vitals(m)
       }, () => {}),
@@ -712,6 +734,51 @@ export class TempsService {
       }, () => {}),
     ])
     return out
+  }
+
+  /** Like the analytics page in Temps; null when its counts fail. Breakdowns that fail are left out. */
+  private async traffic(client: TempsClient, projectId: number, w: InsightWindow, analytics: string): Promise<TempsTraffic | null> {
+    const count = (m: 'visitors' | 'sessions' | 'paths' | 'returning_visitors') => client.uniqueCount(projectId, w, m).then((c) => c.count ?? 0)
+    const cards: [TempsBreakdown['key'], string, string, string, string][] = [
+      ['pages', 'Top pages', 'pathname', '/', 'pages'],
+      ['referrers', 'Referrers', 'referrer_hostname', 'Direct', 'referrers'],
+      ['channels', 'Channels', 'channel', 'Unknown', 'channels'],
+      ['locations', 'Locations', 'country', 'Unknown', 'locations'],
+      ['browsers', 'Browsers', 'browser', 'Unknown', 'browsers'],
+      ['devices', 'Devices', 'device_type', 'Unknown', 'devices'],
+    ]
+    const [visitors, sessions, pages, returning, hourly, ...breakdowns] = await Promise.all([
+      count('visitors'),
+      count('sessions'),
+      count('paths'),
+      count('returning_visitors').catch(() => null),
+      client.hourlyVisits(projectId, w).catch(() => [] as { date: string; count: number }[]),
+      ...cards.map(([key, title, groupBy, empty, path]) =>
+        client.propertyBreakdown(projectId, w, groupBy, 5).then(
+          (b): TempsBreakdown => {
+            const total = b.total || b.items.reduce((n, i) => n + i.count, 0)
+            return {
+              key,
+              title,
+              url: path === 'pages' ? `${analytics}/pages` : path === 'locations' ? analytics : `${analytics}/dimensions/${path}`,
+              items: [...b.items]
+                .sort((a, z) => z.count - a.count)
+                .slice(0, 5)
+                .map((i) => ({ value: i.value || empty, count: i.count, percentage: total > 0 ? Math.round((i.count / total) * 1000) / 10 : 0 })),
+            }
+          },
+          () => null,
+        ),
+      ),
+    ])
+    return {
+      visitors,
+      sessions,
+      pages,
+      returning: returning === null ? null : visitors > 0 ? Math.round((returning / visitors) * 100) : 0,
+      hourly: fillHours(hourly, Date.parse(w.start), Date.parse(w.end)),
+      breakdowns: breakdowns.filter((b): b is TempsBreakdown => !!b && b.items.length > 0),
+    }
   }
 
   // ---- insights for agents ---------------------------------------------------

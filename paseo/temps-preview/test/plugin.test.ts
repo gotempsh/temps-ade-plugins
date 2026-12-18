@@ -364,6 +364,12 @@ const insightRoutes = {
   }),
   'GET /analytics/general-stats': () => ({ total_unique_visitors: 1234, total_page_views: 5600, total_visits: 1500, avg_bounce_rate: 41.2, visitors_trend_percentage: 12.5 }),
   'GET /analytics/page-paths': () => ({ page_paths: [{ page_path: '/', page_view_count: 3000 }, { page_path: '/pricing', page_view_count: 900 }], total_count: 2 }),
+  'GET /projects/7/unique-counts': (url: URL) => ({ count: { visitors: 400, sessions: 520, paths: 31, returning_visitors: 100 }[url.searchParams.get('metric')!] }),
+  'GET /projects/7/hourly-visits': () => [{ date: '2026-12-17T09:00:00Z', count: 4 }, { date: '2026-12-17T10:00:00Z', count: 9 }],
+  'GET /projects/7/events/properties/breakdown': (url: URL) =>
+    url.searchParams.get('group_by') === 'referrer_hostname'
+      ? { items: [{ value: 'google.com', count: 30, percentage: 30 }, { value: '', count: 70, percentage: 70 }], total: 100, property: 'referrer_hostname' }
+      : { items: [], total: 0, property: url.searchParams.get('group_by') },
   'GET /performance/metrics': () => ({ lcp_p75: 3200, inp_p75: 150, cls_p75: 0.31, fcp_p75: 1200, ttfb_p75: 400 }),
   'GET /performance/page-metrics': () => ({
     groups: [
@@ -401,6 +407,16 @@ describe('overview', () => {
     expect(o.traces!.failed[0]!.url).toBe('https://temps.test/projects/shop/traces/bad1')
     expect(o.deployments[0]).toMatchObject({ id: 300, phase: 'ready', current: true, environment: 'feat-login' })
     expect(o.links.speed).toBe('https://temps.test/projects/shop/speed')
+    expect(o.traffic).toMatchObject({ visitors: 400, sessions: 520, pages: 31, returning: 25 })
+    expect(o.traffic!.hourly.filter((x) => x.count).map((x) => x.count)).toEqual([4, 9])
+    expect(o.traffic!.breakdowns).toEqual([
+      {
+        key: 'referrers',
+        title: 'Referrers',
+        url: 'https://temps.test/projects/shop/analytics/dimensions/referrers',
+        items: [{ value: 'Direct', count: 70, percentage: 70 }, { value: 'google.com', count: 30, percentage: 30 }],
+      },
+    ])
     // Project scope does not filter by environment.
     const stats = new URL(api.calls.find((c) => c.url.includes('general-stats'))!.url)
     expect(stats.searchParams.get('environment_id')).toBeNull()

@@ -168,6 +168,20 @@ export class TempsClient {
     return this.request("GET", `/analytics/page-paths?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId, limit })}`);
   }
 
+  /** Distinct visitors, sessions, paths or returning visitors in the window. */
+  uniqueCount(projectId: number, w: InsightWindow, metric: "visitors" | "sessions" | "paths" | "returning_visitors"): Promise<{ count: number }> {
+    return this.request("GET", `/projects/${projectId}/unique-counts?${this.query({ start_date: w.start, end_date: w.end, environment_id: w.environmentId, metric })}`);
+  }
+
+  hourlyVisits(projectId: number, w: InsightWindow): Promise<{ date: string; count: number }[]> {
+    return this.request("GET", `/projects/${projectId}/hourly-visits?${this.query({ start_date: w.start, end_date: w.end, environment_id: w.environmentId, aggregation_level: "visitors" })}`);
+  }
+
+  /** Visitors grouped by one column (pathname, referrer_hostname, channel, country, browser, device_type...). */
+  propertyBreakdown(projectId: number, w: InsightWindow, groupBy: string, limit = 5): Promise<{ items: { value: string; count: number; percentage: number }[]; total: number }> {
+    return this.request("GET", `/projects/${projectId}/events/properties/breakdown?${this.query({ start_date: w.start, end_date: w.end, environment_id: w.environmentId, group_by: groupBy, aggregation_level: "visitors", limit })}`);
+  }
+
   analyticsEvents(projectId: number, w: InsightWindow, limit = 10): Promise<Record<string, unknown>[]> {
     return this.request("GET", `/analytics/events?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId, limit })}`);
   }

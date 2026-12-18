@@ -141,6 +141,25 @@ export interface TempsTraceItem {
   url: string
 }
 
+/** One breakdown card on the Temps analytics page: visitors per page, referrer, country... */
+export interface TempsBreakdown {
+  key: 'pages' | 'referrers' | 'channels' | 'locations' | 'browsers' | 'devices'
+  title: string
+  items: { value: string; count: number; percentage: number }[]
+  url: string
+}
+
+/** The analytics page in Temps: unique visitors, sessions and pages, visitors per hour, breakdowns. */
+export interface TempsTraffic {
+  visitors: number
+  sessions: number
+  pages: number
+  /** Share of visitors seen before the window, in percent. */
+  returning: number | null
+  hourly: { at: number; count: number }[]
+  breakdowns: TempsBreakdown[]
+}
+
 /** The project at a glance over the last day, like the overview page in Temps. Each part is null when Temps could not give it. */
 export interface TempsOverview {
   scope: TempsScope
@@ -153,6 +172,8 @@ export interface TempsOverview {
   links: { project: string; analytics: string; speed: string; traces: string; errors: string; deployments: string }
   visitors: { visitors: number; pageViews: number; visits: number; bounceRate: number | null; trend: number | null } | null
   topPages: { path: string; views: number }[]
+  /** The analytics page; null when Temps could not give it. */
+  traffic: TempsTraffic | null
   vitals: TempsVital[] | null
   /** The slowest pages by LCP, worst first. */
   slowPages: { path: string; vitals: TempsVital[]; events: number }[]

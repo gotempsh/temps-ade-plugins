@@ -31,3 +31,14 @@ test('build log keeps its tail within the limit', () => {
 test('clipPrompt cuts long text', () => {
   expect(clipPrompt('a\n'.repeat(5000), 4000).length).toBeLessThanOrEqual(4000)
 })
+
+test('fillHours spans the window with zero for missing hours', async () => {
+  const { fillHours } = await import('../src/service')
+  const h = 3_600_000
+  const start = 1_800_000_000_000 - 24 * h
+  const end = 1_800_000_000_000
+  const out = fillHours([{ date: new Date(end - 2 * h + 60_000).toISOString(), count: 5 }], start, end)
+  expect(out.length).toBeGreaterThanOrEqual(24)
+  expect(out.filter((x) => x.count).length).toBe(1)
+  expect(fillHours([], start, end)).toEqual([])
+})

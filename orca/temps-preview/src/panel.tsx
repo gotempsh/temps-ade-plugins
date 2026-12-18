@@ -38,7 +38,7 @@ import {
 } from 'orca'
 import type { PanelAutofix, PanelLoginState } from './core'
 import './protocol'
-import type { TempsErrorItem, TempsInstancesView, TempsOverview, TempsPhase, TempsProjectItem, TempsProjectPage, TempsScope, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './temps-client/view'
+import type { TempsBreakdown, TempsErrorItem, TempsInstancesView, TempsOverview, TempsTraffic, TempsPhase, TempsProjectItem, TempsProjectPage, TempsScope, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './temps-client/view'
 
 const REFRESH_MS = 15_000
 const OVERVIEW_MS = 60_000
@@ -1025,7 +1025,91 @@ function trend(pct: number | null): string {
   return ` · ${pct >= 0 ? '+' : ''}${Math.round(pct)}%`
 }
 
+const SPARK = '▁▂▃▄▅▆▇█'
+
+/** Visitors per hour as a row of bars, for Orca has no chart component. */
+function sparkline(values: number[]): string {
+  const max = Math.max(...values, 0)
+  return values.map((v) => (max > 0 ? SPARK[Math.min(SPARK.length - 1, Math.round((v / max) * (SPARK.length - 1)))]! : SPARK[0]!)).join('')
+}
+
+function hourLabel(at: number): string {
+  return new Date(at).toLocaleTimeString(undefined, { hour: 'numeric' })
+}
+
+/** Visitors over the window, like the chart on the analytics page in Temps. */
+function VisitorsChart({ t }: { t: TempsTraffic }) {
+  if (t.hourly.length < 2) return null
+  const counts = t.hourly.map((h) => h.count)
+  const peak = t.hourly.reduce((a, h) => (h.count > a.count ? h : a))
+  return (
+    <Card>
+      <Stack gap="xs">
+        <Row justify="between" align="center">
+          <Text weight="semibold">Visitors</Text>
+          <Text muted size="xs">{`Peak ${fmt(peak.count)} at ${hourLabel(peak.at)}`}</Text>
+        </Row>
+        <Heading level={2}>{sparkline(counts)}</Heading>
+        <Row justify="between">
+          <Text muted size="xs">{hourLabel(t.hourly[0]!.at)}</Text>
+          <Text muted size="xs">{hourLabel(t.hourly[t.hourly.length - 1]!.at)}</Text>
+        </Row>
+      </Stack>
+    </Card>
+  )
+}
+
+/** A breakdown card: rows of name, share and visitors over a bar, like Temps' analytics cards. */
+function Breakdown({ b }: { b: TempsBreakdown }) {
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Text weight="semibold">{b.title}</Text>
+          <Link href={b.url}>View all</Link>
+        </Row>
+        {b.items.map((i) => (
+          <Stack key={i.value} gap="none">
+            <Row justify="between" align="center" gap="sm">
+              <Text size="sm" weight="medium" truncate>
+                {i.value}
+              </Text>
+              <Text muted size="sm">{`${i.percentage.toFixed(1)}%  ${fmt(i.count)}`}</Text>
+            </Row>
+            <Progress label={`${b.title}: ${i.value}`} labelHidden value={Math.max(0, Math.min(100, i.percentage))} />
+          </Stack>
+        ))}
+      </Stack>
+    </Card>
+  )
+}
+
 function TrafficTab({ o }: { o: TempsOverview }) {
+  const t = o.traffic
+  if (!t) return <TrafficFallback o={o} />
+  const cards = t.breakdowns.map((b) => <Breakdown key={b.key} b={b} />)
+  return (
+    <Stack gap="sm">
+      <Stats
+        items={[
+          { title: 'Visitors', value: fmt(t.visitors), detail: t.returning != null ? `${t.returning}% returning` : undefined },
+          { title: 'Sessions', value: fmt(t.sessions) },
+          { title: 'Pages', value: fmt(t.pages) },
+        ]}
+      />
+      <VisitorsChart t={t} />
+      {cards.length ? (
+        ui.has('Grid') ? <Grid minItemWidth="md" gap="sm">{cards}</Grid> : <Stack gap="sm">{cards}</Stack>
+      ) : (
+        <Text muted size="sm">No visitors recorded. Add Temps analytics to the site to see traffic here.</Text>
+      )}
+      <Link href={o.links.analytics}>Open analytics in Temps</Link>
+    </Stack>
+  )
+}
+
+/** When Temps cannot give the analytics page's figures: the general stats and top pages. */
+function TrafficFallback({ o }: { o: TempsOverview }) {
   const v = o.visitors
   return (
     <Stack gap="sm">
@@ -1036,23 +1120,15 @@ function TrafficTab({ o }: { o: TempsOverview }) {
           { title: 'Bounce rate', value: v?.bounceRate != null ? `${Math.round(v.bounceRate)}%` : '—' },
         ]}
       />
-      <Heading level={3}>Top pages</Heading>
       {o.topPages.length ? (
-        <Stack gap="xs">
-          {o.topPages.map((p) => (
-            <Stack key={p.path} gap="none">
-              <Row justify="between" align="center">
-                <Text size="sm" truncate>
-                  {p.path}
-                </Text>
-                <Text muted size="xs">
-                  {fmt(p.views)}
-                </Text>
-              </Row>
-              <Progress label={`${p.path} views`} labelHidden value={Math.round((p.views / Math.max(o.topPages[0]!.views, 1)) * 100)} />
-            </Stack>
-          ))}
-        </Stack>
+        <Breakdown
+          b={{
+            key: 'pages',
+            title: 'Top pages',
+            url: `${o.links.analytics}/pages`,
+            items: o.topPages.map((p) => ({ value: p.path, count: p.views, percentage: (p.views / Math.max(1, o.topPages.reduce((n, x) => n + x.views, 0))) * 100 })),
+          }}
+        />
       ) : (
         <Text muted size="sm">No page views recorded. Add Temps analytics to the site to see traffic here.</Text>
       )}

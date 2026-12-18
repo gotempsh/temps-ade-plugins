@@ -459,27 +459,50 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
           ) : null}
 
           {o && tab === 'traffic' ? (
-            <>
-              <View style={styles.grid}>
-                <Tile theme={theme} title="Visitors" value={o.visitors ? fmt(o.visitors.visitors) : '—'} detail={o.visitors ? trend(o.visitors.trend).replace(/^ · /, '') || 'last 24 hours' : ''} />
-                <Tile theme={theme} title="Page views" value={o.visitors ? fmt(o.visitors.pageViews) : '—'} detail={o.visitors ? `${fmt(o.visitors.visits)} visits` : ''} />
-                <Tile
+            o.traffic ? (
+              <>
+                <Summary
                   theme={theme}
-                  title="Bounce rate"
-                  value={o.visitors?.bounceRate != null ? `${Math.round(o.visitors.bounceRate)}%` : '—'}
-                  detail="single-page visits"
+                  items={[
+                    { label: 'Visitors', value: fmt(o.traffic.visitors), hint: o.traffic.returning != null ? `${o.traffic.returning}% returning` : '' },
+                    { label: 'Sessions', value: fmt(o.traffic.sessions), hint: '' },
+                    { label: 'Pages', value: fmt(o.traffic.pages), hint: '' },
+                  ]}
                 />
-              </View>
-              <View style={card}>
-                <Text style={t(styles.subheading)}>Top pages</Text>
+                <VisitorsChart theme={theme} hourly={o.traffic.hourly} />
+                {o.traffic.breakdowns.length ? (
+                  o.traffic.breakdowns.map((b) => <Breakdown key={b.key} theme={theme} b={b} />)
+                ) : (
+                  <Text style={muted}>No visitors recorded. Add Temps analytics to the site to see traffic here.</Text>
+                )}
+                <Btn theme={theme} label="Open analytics in Temps" onPress={() => void openExternalUrl(o.links.analytics)} subtle />
+              </>
+            ) : (
+              <>
+                <Summary
+                  theme={theme}
+                  items={[
+                    { label: 'Visitors', value: o.visitors ? fmt(o.visitors.visitors) : '—', hint: o.visitors ? trend(o.visitors.trend).replace(/^ · /, '') : 'No analytics yet' },
+                    { label: 'Page views', value: o.visitors ? fmt(o.visitors.pageViews) : '—', hint: o.visitors ? `${fmt(o.visitors.visits)} visits` : '' },
+                    { label: 'Bounce rate', value: o.visitors?.bounceRate != null ? `${Math.round(o.visitors.bounceRate)}%` : '—', hint: '' },
+                  ]}
+                />
                 {o.topPages.length ? (
-                  o.topPages.map((p) => <Bar key={p.path} theme={theme} label={p.path} value={p.views} max={o.topPages[0]!.views} />)
+                  <Breakdown
+                    theme={theme}
+                    b={{
+                      key: 'pages',
+                      title: 'Top pages',
+                      url: `${o.links.analytics}/pages`,
+                      items: o.topPages.map((p) => ({ value: p.path, count: p.views, percentage: (p.views / Math.max(1, o.topPages.reduce((n, x) => n + x.views, 0))) * 100 })),
+                    }}
+                  />
                 ) : (
                   <Text style={muted}>No page views recorded. Add Temps analytics to the site to see traffic here.</Text>
                 )}
-              </View>
-              <Btn theme={theme} label="Open analytics in Temps" onPress={() => void openExternalUrl(o.links.analytics)} subtle />
-            </>
+                <Btn theme={theme} label="Open analytics in Temps" onPress={() => void openExternalUrl(o.links.analytics)} subtle />
+              </>
+            )
           ) : null}
 
           {o && tab === 'speed' ? (
@@ -727,20 +750,87 @@ function Vitals(p: { theme: Theme; vitals: OverviewView['slowPages'][number]['vi
   )
 }
 
-function Bar(p: { theme: Theme; label: string; value: number; max: number }) {
+/** Labelled figures in one bordered strip, split by dividers, like the summary on Temps' analytics page. */
+function Summary(p: { theme: Theme; items: { label: string; value: string; hint: string }[] }) {
   const c = p.theme.colors
-  const pct = Math.max(2, Math.round((p.value / Math.max(p.max, 1)) * 100))
   return (
-    <View style={styles.stack}>
+    <View style={[styles.summary, { borderColor: c.border, backgroundColor: c.surface1 }]}>
+      {p.items.map((it, i) => (
+        <View key={it.label} style={[styles.summaryCell, i > 0 ? { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: c.border } : null]}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+            {it.label}
+          </Text>
+          <Text style={{ color: c.foreground, fontSize: 22, fontWeight: '600', fontVariant: ['tabular-nums'] }} numberOfLines={1}>
+            {it.value}
+          </Text>
+          {it.hint ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
+              {it.hint}
+            </Text>
+          ) : null}
+        </View>
+      ))}
+    </View>
+  )
+}
+
+function hourLabel(at: number): string {
+  return new Date(at).toLocaleTimeString(undefined, { hour: 'numeric' })
+}
+
+/** Visitors per hour as columns, like the chart on Temps' analytics page. */
+function VisitorsChart(p: { theme: Theme; hourly: { at: number; count: number }[] }) {
+  const c = p.theme.colors
+  if (p.hourly.length < 2) return null
+  const max = Math.max(1, ...p.hourly.map((h) => h.count))
+  const peak = p.hourly.reduce((a, h) => (h.count > a.count ? h : a))
+  return (
+    <View style={[styles.card, { borderColor: c.border, backgroundColor: c.surface1 }]}>
       <View style={styles.row}>
-        <Text style={{ color: c.foreground, flexShrink: 1 }} numberOfLines={1}>
-          {p.label}
-        </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{fmt(p.value)}</Text>
+        <Text style={{ color: c.foreground, fontSize: 15, fontWeight: '600' }}>Visitors</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{`Peak ${fmt(peak.count)} at ${hourLabel(peak.at)}`}</Text>
       </View>
-      <View style={[styles.track, { backgroundColor: c.surface2 }]}>
-        <View style={[styles.fill, { width: `${pct}%`, backgroundColor: c.accent }]} />
+      <View style={styles.chart}>
+        {p.hourly.map((h) => (
+          <View
+            key={h.at}
+            accessibilityLabel={`${hourLabel(h.at)}: ${h.count} visitors`}
+            style={[styles.column, { height: `${Math.max(2, (h.count / max) * 100)}%`, backgroundColor: h.count ? c.accent : c.surface2 }]}
+          />
+        ))}
       </View>
+      <View style={styles.row}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{hourLabel(p.hourly[0]!.at)}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{hourLabel(p.hourly[p.hourly.length - 1]!.at)}</Text>
+      </View>
+    </View>
+  )
+}
+
+/** A breakdown card: name, share and visitors over a thin bar per row, with "View all" in Temps. */
+function Breakdown(p: { theme: Theme; b: NonNullable<OverviewView['traffic']>['breakdowns'][number] }) {
+  const c = p.theme.colors
+  return (
+    <View style={[styles.card, { borderColor: c.border, backgroundColor: c.surface1 }]}>
+      <View style={styles.row}>
+        <Text style={{ color: c.foreground, fontSize: 15, fontWeight: '600' }}>{p.b.title}</Text>
+        <Pressable accessibilityRole="link" onPress={() => void openExternalUrl(p.b.url)}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>View all ↗</Text>
+        </Pressable>
+      </View>
+      {p.b.items.map((i) => (
+        <View key={i.value} style={styles.stack}>
+          <View style={styles.row}>
+            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: '500', flexShrink: 1 }} numberOfLines={1}>
+              {i.value}
+            </Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13, fontVariant: ['tabular-nums'] }}>{`${i.percentage.toFixed(1)}%   ${fmt(i.count)}`}</Text>
+          </View>
+          <View style={[styles.thinTrack, { backgroundColor: c.surface2 }]}>
+            <View style={[styles.fill, { width: `${Math.max(0, Math.min(100, i.percentage))}%`, backgroundColor: c.accent }]} />
+          </View>
+        </View>
+      ))}
     </View>
   )
 }
@@ -1047,8 +1137,12 @@ const styles = StyleSheet.create({
   vital: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, alignItems: 'center' },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  track: { height: 4, borderRadius: 2, overflow: 'hidden' },
   fill: { height: 4, borderRadius: 2 },
+  thinTrack: { height: 4, borderRadius: 2, overflow: 'hidden' },
+  summary: { flexDirection: 'row', borderWidth: 1, borderRadius: 8, overflow: 'hidden' },
+  summaryCell: { flex: 1, minWidth: 0, padding: 12, gap: 2 },
+  chart: { flexDirection: 'row', alignItems: 'flex-end', height: 72, gap: 2 },
+  column: { flex: 1, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 2 },
   box: { width: 16, height: 16, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   domains: { gap: 4 },

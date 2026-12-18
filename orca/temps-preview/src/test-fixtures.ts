@@ -71,6 +71,17 @@ export const overviewData: TempsOverview = {
   links: { project: base, analytics: `${base}/analytics`, speed: `${base}/speed`, traces: `${base}/traces`, errors: `${base}/errors`, deployments: `${base}/deployments` },
   visitors: { visitors: 1234, pageViews: 5600, visits: 1500, bounceRate: 41.2, trend: 12.5 },
   topPages: [{ path: '/', views: 3000 }, { path: '/pricing', views: 900 }],
+  traffic: {
+    visitors: 1200,
+    sessions: 1500,
+    pages: 42,
+    returning: 18,
+    hourly: Array.from({ length: 24 }, (_, i) => ({ at: Date.UTC(2026, 0, 1, i), count: (i * 7) % 30 })),
+    breakdowns: [
+      { key: 'pages', title: 'Top pages', url: 'https://temps.test/projects/web/analytics/pages', items: [{ value: '/', count: 800, percentage: 66.7 }, { value: '/pricing', count: 200, percentage: 16.7 }] },
+      { key: 'referrers', title: 'Referrers', url: 'https://temps.test/projects/web/analytics/dimensions/referrers', items: [{ value: 'Direct', count: 700, percentage: 58.3 }, { value: 'google.com', count: 300, percentage: 25 }] },
+    ],
+  },
   vitals: [
     { name: 'LCP', value: 3200, display: '3.2 s', rating: 'fair' },
     { name: 'INP', value: 150, display: '150 ms', rating: 'good' },
@@ -88,4 +99,4 @@ export const overviewData: TempsOverview = {
     { id: 300, phase: 'ready', label: 'Ready', environment: 'Production', branch: 'main', commit: 'abcdef1', createdAt: 1_765_000_000_000, current: true, url: `${base}/deployments/300` },
   ],
 }
-export const emptyOverview: TempsOverview = { ...overviewData, visitors: null, topPages: [], vitals: null, slowPages: [], errors: { open: 0, events: 0, top: [] }, traces: null, deployments: [] }
+export const emptyOverview: TempsOverview = { ...overviewData, visitors: null, topPages: [], traffic: null, vitals: null, slowPages: [], errors: { open: 0, events: 0, top: [] }, traces: null, deployments: [] }
