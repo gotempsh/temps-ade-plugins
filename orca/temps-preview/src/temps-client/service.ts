@@ -2,7 +2,7 @@
 // InstanceStore (its Temps instances, their tokens, and per-repository choices) and the
 // workspace's branch and checkout path.
 import { TempsApiError, TempsClient, phaseOf } from './client'
-import { VITAL_NAMES, errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, formatSpeedTask, formatTracesTask, phaseLabel, rateVital, showVital, summarize, type VitalName } from './format'
+import { VITAL_NAMES, clipPrompt, errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, formatSpeedTask, formatTracesTask, phaseLabel, rateVital, showVital, summarize, type VitalName } from './format'
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus, ErrorGroup, Project, TraceSummary } from './types'
@@ -490,7 +490,7 @@ export class TempsService {
   async fixTask(
     ctx: ServiceContext | null,
     groupIds: number[] | null,
-    opts: { scope?: TempsScope; tools?: boolean } = {},
+    opts: { scope?: TempsScope; tools?: boolean; maxChars?: number } = {},
   ): Promise<{ prompt: string; title: string; project: string }> {
     if (groupIds && groupIds.length === 0) throw new UserError('Choose at least one error.')
     const scope = opts.scope ?? 'branch'
@@ -511,7 +511,7 @@ export class TempsService {
     )
     const first = errorHeading(groups[0]!).slice(0, 60)
     return {
-      prompt: formatFixTask(s, details, { tools: opts.tools, where: this.where(s, scope) }),
+      prompt: formatFixTask(s, details, { tools: opts.tools, where: this.where(s, scope), maxChars: opts.maxChars }),
       title: groups.length === 1 ? `Fix: ${first}` : `Fix ${groups.length} Temps errors`,
       project: s.project.slug,
     }
@@ -521,7 +521,7 @@ export class TempsService {
   async task(
     ctx: ServiceContext | null,
     kind: TempsTaskKind,
-    opts: { scope?: TempsScope; tools?: boolean } = {},
+    opts: { scope?: TempsScope; tools?: boolean; maxChars?: number } = {},
   ): Promise<{ prompt: string; title: string; project: string }> {
     const scope = opts.scope ?? 'branch'
     if (kind === 'errors') return this.fixTask(ctx, null, opts)
@@ -530,7 +530,7 @@ export class TempsService {
     if (kind === 'build') {
       const failed = await this.wrap(r, () => r.client.getFailedBuildLog(s))
       if (!failed) throw new UserError('The latest deployment on this branch has not failed.')
-      return { prompt: formatBuildFailureForAgent(s, failed.job, failed.log), title: `Fix the ${s.branch} build`, project: s.project.slug }
+      return { prompt: formatBuildFailureForAgent(s, failed.job, failed.log, opts.maxChars), title: `Fix the ${s.branch} build`, project: s.project.slug }
     }
     const envId = this.scopeEnv(s, scope)
     if (envId === null) throw new UserError(`There is no Temps environment for ${s.branch} yet.`)
@@ -544,7 +544,7 @@ export class TempsService {
       const slow = slowPages(pages?.groups ?? [], 8)
       if (vitals.length === 0 && slow.length === 0) throw new UserError('Temps has no page speed data for the last day yet.')
       return {
-        prompt: formatSpeedTask({ project: s.project.name, where: this.where(s, scope), url: null, overall: vitals, pages: slow }, opts),
+        prompt: clipPrompt(formatSpeedTask({ project: s.project.name, where: this.where(s, scope), url: null, overall: vitals, pages: slow }, opts), opts.maxChars),
         title: `Speed up ${s.project.name}`,
         project: s.project.slug,
       }
@@ -559,7 +559,7 @@ export class TempsService {
       failed.data.slice(0, 3).map(async (t) => ({ traceId: t.trace_id, lines: spanLines(await r.client.trace(s.project.id, t.trace_id).catch(() => null)) })),
     )
     return {
-      prompt: formatTracesTask({ project: s.project.name, where: this.where(s, scope), failed: failed.data.map(brief), slowest: slowest.data.map(brief), spans: spans.filter((x) => x.lines.length) }, opts),
+      prompt: clipPrompt(formatTracesTask({ project: s.project.name, where: this.where(s, scope), failed: failed.data.map(brief), slowest: slowest.data.map(brief), spans: spans.filter((x) => x.lines.length) }, opts), opts.maxChars),
       title: failed.data.length ? `Fix ${failed.data.length} failing traces` : `Speed up slow requests`,
       project: s.project.slug,
     }
@@ -578,7 +578,7 @@ export class TempsService {
   async autofixBatch(
     rule: { instanceId: string; projectSlug: string; environment: 'production' | 'all'; minEvents: number; since: number },
     handled: ReadonlySet<number>,
-    opts: { limit?: number; tools?: boolean } = {},
+    opts: { limit?: number; tools?: boolean; maxChars?: number } = {},
   ): Promise<{ prompt: string; title: string; project: string; baseBranch: string; errors: number[] } | null> {
     const instance = (await this.deps.store.list()).find((i) => i.id === rule.instanceId)
     if (!instance) throw new UserError('The Temps instance for auto-fix was removed.')
@@ -608,6 +608,7 @@ export class TempsService {
     return {
       prompt: formatFixTask(status, details, {
         tools: opts.tools,
+        maxChars: opts.maxChars,
         where,
         intro: `Temps auto-fix started you because ${fresh.length === 1 ? 'a new error appeared' : `${fresh.length} new errors appeared`} on ${where}. You are on a new branch off ${project.main_branch}; nobody is watching, so work it through and leave the result ready for review.`,
       }),

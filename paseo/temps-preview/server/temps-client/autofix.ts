@@ -57,6 +57,8 @@ export interface AutoFixDeps<R extends AutoFixRule> {
   now?: () => number
   /** Agents get the temps_* tools (Paseo) or not (Orca). */
   tools?: boolean
+  /** Longest first prompt the agent accepts (Orca: 4096). */
+  maxChars?: number
 }
 
 export const AUTOFIX_INTERVAL_MS = 2 * 60_000
@@ -94,7 +96,7 @@ export class AutoFixer<R extends AutoFixRule> {
         }
         let task: AutoFixTask | null
         try {
-          task = await this.deps.service.autofixBatch(rule, new Set(state.handled[rule.key] ?? []), { limit: BATCH, tools: this.deps.tools })
+          task = await this.deps.service.autofixBatch(rule, new Set(state.handled[rule.key] ?? []), { limit: BATCH, tools: this.deps.tools, maxChars: this.deps.maxChars })
         } catch (e) {
           state.retryAt[rule.key] = now + RETRY_MS
           const run = record({ errors: [], title: 'Could not check Temps', ok: false, message: e instanceof UserError ? e.message : describeApiError(e, rule.projectSlug) })

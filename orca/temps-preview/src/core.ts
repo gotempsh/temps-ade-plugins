@@ -109,6 +109,9 @@ export interface CoreHost {
 
 type Deliverable = AgentInfo & { terminalId: string }
 
+/** Orca rejects agent prompts over 4096 characters; leave room for what it adds. */
+const PROMPT_MAX = 4000
+
 /** Wrap text in bracketed-paste markers so a multi-line message lands in the agent's prompt
  *  as one paste instead of submitting at the first newline. Enter is left to the person. */
 export function asPaste(text: string): string {
@@ -231,7 +234,7 @@ export class TempsCore {
   async sendTask(kind: TempsTaskKind, scope: TempsScope): Promise<string> {
     const { ctx, workspaceId } = await this.context()
     const agent = await this.requireAgent(workspaceId)
-    const task = await this.service.task(ctx, kind, { scope, tools: false })
+    const task = await this.service.task(ctx, kind, { scope, tools: false, maxChars: PROMPT_MAX })
     return this.deliver(agent, task.prompt)
   }
 
@@ -244,7 +247,7 @@ export class TempsCore {
     const w = await this.host.readContext()
     const { ctx, workspaceId } = await this.context()
     if (!w || !ctx?.branch) throw new UserError('Open a workspace on a git branch first.')
-    const task = await this.service.task(ctx, kind, { scope, tools: false })
+    const task = await this.service.task(ctx, kind, { scope, tools: false, maxChars: PROMPT_MAX })
     const agents = await this.host.listAgents(workspaceId).catch(() => [] as AgentInfo[])
     const agent = agents.find((a) => a.agent)?.agent ?? 'claude'
     if (this.host.launchAgent) {
@@ -305,6 +308,7 @@ export class TempsCore {
       save: store.save,
       now: this.host.now,
       tools: false,
+      maxChars: PROMPT_MAX,
       launch: (rule, task) =>
         this.host.startInProject!(rule, {
           name: `temps-autofix-${slug(task.title.replace(/^Auto-fix:?\s*/, ''))}-${(this.host.now?.() ?? Date.now()).toString(36).slice(-4)}`,

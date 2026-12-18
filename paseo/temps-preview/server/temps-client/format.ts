@@ -53,9 +53,13 @@ export function formatErrorForAgent(status: BranchStatus, group: ErrorGroup, eve
 }
 
 /** A task for a new agent: fix several errors, one commit per root cause, and check with Temps tools. */
-export function formatFixTask(status: BranchStatus, details: string[], opts: { tools?: boolean; where?: string; intro?: string } = {}): string {
+export function formatFixTask(
+  status: BranchStatus,
+  details: string[],
+  opts: { tools?: boolean; where?: string; intro?: string; maxChars?: number } = {},
+): string {
   const where = opts.where ?? `branch \`${status.branch}\`${status.url ? `, ${status.url}` : ""}`;
-  return [
+  const head = [
     ...(opts.intro ? [opts.intro, ""] : []),
     `These ${details.length === 1 ? "error is" : `${details.length} errors are`} happening on ${status.project.name}` +
       ` (${where}), as reported by Temps.`,
@@ -69,22 +73,69 @@ export function formatFixTask(status: BranchStatus, details: string[], opts: { t
     "",
     "Finish with a short list: each error, its cause, and what you changed or why you changed nothing.",
     "",
-    ...details.flatMap((d, i) => [`## Error ${i + 1}`, "", d, ""]),
   ].join("\n");
+  const full = (ds: string[]) => ds.flatMap((d, i) => [`## Error ${i + 1}`, "", d, ""]).join("\n");
+  if (!opts.maxChars || head.length + full(details).length <= opts.maxChars) return head + full(details);
+  return clipPrompt(head + fitDetails(details, opts.maxChars - head.length), opts.maxChars);
 }
 
-export function formatBuildFailureForAgent(status: BranchStatus, job: DeploymentJob, log: string): string {
-  return [
-    `The Temps deployment for branch \`${status.branch}\` failed in step "${job.name}"` +
-      (status.latest?.commit_hash ? ` at commit ${status.latest.commit_hash.slice(0, 12)}` : "") +
-      ". Please fix the build.",
-    ...(job.error_message ? ["", `Error: ${job.error_message}`] : []),
-    "",
-    "Build log (tail):",
-    "```",
-    log,
-    "```",
-  ].join("\n");
+/** Least room an error keeps for its stack trace before the rest are listed by name only. */
+const MIN_DETAIL = 700;
+
+/**
+ * Error details that fit in `budget` characters: as many as fit in full or trimmed (stack traces
+ * cut, code fences closed); the others as one line each.
+ */
+function fitDetails(details: string[], budget: number): string {
+  const listed = (ds: string[]) =>
+    ds.length ? ["## Also open", "", ...ds.map((d) => `- ${clipLine(d.split("\n")[0]!.replace(/\*\*/g, ""), 140)}`), ""].join("\n") : "";
+  for (let k = details.length; k >= 1; k--) {
+    const rest = listed(details.slice(k));
+    const room = Math.floor((budget - rest.length) / k) - 20;
+    if (room < MIN_DETAIL && k > 1) continue;
+    const kept = details.slice(0, k).flatMap((d, i) => [`## Error ${i + 1}`, "", clipBlock(d, Math.max(room, 200)), ""]);
+    return [kept.join("\n"), rest].filter(Boolean).join("\n");
+  }
+  return "";
+}
+
+function clipLine(s: string, n: number): string {
+  return s.length <= n ? s : s.slice(0, n - 1) + "…";
+}
+
+/** Cut markdown to `n` characters at a line end, closing an open code fence. */
+function clipBlock(s: string, n: number): string {
+  if (s.length <= n) return s;
+  let out = s.slice(0, Math.max(0, n - 16));
+  const nl = out.lastIndexOf("\n");
+  if (nl > out.length / 2) out = out.slice(0, nl);
+  const open = (out.match(/^```/gm) ?? []).length % 2 === 1;
+  return out + (open ? "\n…\n```" : "\n…");
+}
+
+/** A prompt no longer than `max` characters, for agents that cap their first prompt (Orca: 4096). */
+export function clipPrompt(text: string, max?: number): string {
+  if (!max || text.length <= max) return text;
+  return clipBlock(text, max - 40) + "\n(The rest was cut to fit.)";
+}
+
+export function formatBuildFailureForAgent(status: BranchStatus, job: DeploymentJob, log: string, maxChars?: number): string {
+  const make = (l: string) =>
+    [
+      `The Temps deployment for branch \`${status.branch}\` failed in step "${job.name}"` +
+        (status.latest?.commit_hash ? ` at commit ${status.latest.commit_hash.slice(0, 12)}` : "") +
+        ". Please fix the build.",
+      ...(job.error_message ? ["", `Error: ${clipLine(job.error_message, 600)}`] : []),
+      "",
+      "Build log (tail):",
+      "```",
+      l,
+      "```",
+    ].join("\n");
+  const text = make(log);
+  if (!maxChars || text.length <= maxChars) return text;
+  const room = Math.max(0, maxChars - make("").length - 2);
+  return clipPrompt(make("…" + log.slice(-room)), maxChars);
 }
 
 const LABEL: Record<BranchStatus["phase"], string> = {
