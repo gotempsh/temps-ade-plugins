@@ -92,7 +92,20 @@ export function gitBranch(path: string): Promise<string | null> {
 export interface AgentLauncher {
   providers: { listAvailable(): Promise<{ providers: { provider: string; available: boolean }[] }> }
   agents: { create(options: Record<string, unknown>): Promise<{ id: string }> }
-  workspaces: { create(options: Record<string, unknown>): Promise<{ id: string }> }
+  /** A new workspace first; its own handle then starts the agent in its folder. */
+  workspaces: {
+    create(options: Record<string, unknown>): Promise<{ id: string; agents: { create(options: Record<string, unknown>): Promise<{ id: string }> } }>
+  }
+}
+
+/** Paseo's own failures read as Paseo's, not as Temps being unreachable. */
+export async function viaPaseo<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (e) {
+    if (e instanceof UserError) throw e
+    throw new UserError(`Paseo could not ${what}: ${(e as Error)?.message ?? e}`)
+  }
 }
 
 export function slugify(text: string): string {
@@ -115,6 +128,27 @@ const TASK_GOAL: Record<TempsTaskKind, string> = {
   build: 'fix the build',
 }
 
+export async function pickProvider(paseo: AgentLauncher, wanted: string | null): Promise<string> {
+  if (wanted) return wanted
+  const { providers } = await viaPaseo('list agent providers', () => paseo.providers.listAvailable())
+  const provider = providers.find((p) => p.available)?.provider
+  if (!provider) throw new UserError('No agent provider is available in Paseo. Set one up, then try again.')
+  return provider
+}
+
+/** A new worktree off `baseBranch`, then the agent in it. Resolves to the new workspace's id. */
+export async function startInWorktree(
+  paseo: AgentLauncher,
+  where: { cwd: string; baseBranch: string; branchName: string },
+  agent: Record<string, unknown>,
+): Promise<string> {
+  const ws = await viaPaseo('create the worktree', () =>
+    paseo.workspaces.create({ source: { kind: 'worktree', cwd: where.cwd, action: 'branch-off', baseBranch: where.baseBranch, branchName: where.branchName } }),
+  )
+  await viaPaseo(`start the agent in ${where.branchName}`, () => ws.agents.create(agent))
+  return ws.id
+}
+
 /** Starts the agent in a new worktree branched off the checkout, or in the checkout itself. */
 async function launch(
   paseo: AgentLauncher,
@@ -124,28 +158,19 @@ async function launch(
   labels: Record<string, string>,
   goal: string,
 ): Promise<{ message: string; workspaceId: string | null }> {
-  let provider = i.provider
-  if (!provider) {
-    const { providers } = await paseo.providers.listAvailable()
-    provider = providers.find((p) => p.available)?.provider ?? null
-  }
-  if (!provider) throw new UserError('No agent provider is available in Paseo. Set one up, then try again.')
+  const provider = await pickProvider(paseo, i.provider)
   const agent = {
     config: { provider },
     prompt: task.prompt,
     title: task.title,
     labels: { 'temps.project': task.project, ...labels },
-    metadata: { 'temps.fix': { project: task.project, branch: baseBranch, ...labels } },
   }
   if (i.worktree) {
     const branchName = `temps-fix/${slugify(task.title.replace(/^Fix:?\s*/, ''))}-${Date.now().toString(36).slice(-4)}`
-    const ws = await paseo.workspaces.create({
-      source: { kind: 'worktree', cwd: i.directory, action: 'branch-off', baseBranch, branchName },
-      agent,
-    })
-    return { message: `Started an agent on ${branchName} to ${goal}.`, workspaceId: ws.id }
+    const ws = await startInWorktree(paseo, { cwd: i.directory!, baseBranch, branchName }, agent)
+    return { message: `Started an agent on ${branchName} to ${goal}.`, workspaceId: ws }
   }
-  await paseo.agents.create({ ...agent, cwd: i.directory })
+  await viaPaseo('start the agent', () => paseo.agents.create({ ...agent, cwd: i.directory }))
   return { message: `Started an agent here to ${goal}.`, workspaceId: null }
 }
 

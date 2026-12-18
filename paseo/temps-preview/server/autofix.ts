@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import type { AutofixRuleValue, AutofixView, TempsSettingsValues } from '../shared/contracts'
 import { AutoFixer, emptyAutoFixState, type AutoFixRule, type AutoFixRun, type AutoFixState, type TempsService } from './temps-client/index'
 import type { AgentLauncher } from './handlers'
-import { slugify } from './handlers'
+import { pickProvider, slugify, startInWorktree } from './handlers'
 
 type Rule = AutoFixRule & AutofixRuleValue
 
@@ -53,24 +53,15 @@ export function createAutofix(deps: AutofixDeps) {
     async launch(rule, task) {
       const paseo = deps.paseo()
       if (!paseo) throw new Error('Paseo is not reachable from the plugin yet; open the Temps panel once')
-      let provider = rule.provider
-      if (!provider) {
-        const { providers } = await paseo.providers.listAvailable()
-        provider = providers.find((p) => p.available)?.provider ?? null
-      }
-      if (!provider) throw new Error('no agent provider is available in Paseo')
+      const provider = await pickProvider(paseo, rule.provider)
       const branchName = `temps-autofix/${slugify(task.title.replace(/^Auto-fix:?\s*/, ''))}-${(deps.now?.() ?? Date.now()).toString(36).slice(-4)}`
-      const ws = await paseo.workspaces.create({
-        source: { kind: 'worktree', cwd: rule.cwd, action: 'branch-off', baseBranch: task.baseBranch, branchName },
-        agent: {
-          config: { provider },
-          prompt: task.prompt,
-          title: task.title,
-          labels: { 'temps.project': task.project, 'temps.autofix': 'true', 'temps.errors': task.errors.join(',') },
-          metadata: { 'temps.fix': { project: task.project, branch: task.baseBranch, errors: task.errors, auto: true } },
-        },
+      const id = await startInWorktree(paseo, { cwd: rule.cwd, baseBranch: task.baseBranch, branchName }, {
+        config: { provider },
+        prompt: task.prompt,
+        title: task.title,
+        labels: { 'temps.project': task.project, 'temps.autofix': 'true', 'temps.errors': task.errors.join(',') },
       })
-      started.set(`${rule.key}:${task.errors.join(',')}`, ws.id)
+      started.set(`${rule.key}:${task.errors.join(',')}`, id)
       return `a new worktree on ${branchName}`
     },
     async notify(run, rule) {

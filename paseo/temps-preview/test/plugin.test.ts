@@ -219,7 +219,12 @@ function launcher(providers = [{ provider: 'claude', available: true }]) {
   const paseo: AgentLauncher = {
     providers: { listAvailable: async () => ({ providers }) },
     agents: { create: async (options) => (calls.push({ kind: 'agent', options }), { id: 'ag1' }) },
-    workspaces: { create: async (options) => (calls.push({ kind: 'workspace', options }), { id: 'ws1' }) },
+    workspaces: {
+      create: async (options) => {
+        calls.push({ kind: 'workspace', options })
+        return { id: 'ws1', agents: { create: async (agent) => (calls.push({ kind: 'workspace-agent', options: agent }), { id: 'ag2' }) } }
+      },
+    },
   }
   return { paseo, calls }
 }
@@ -235,10 +240,14 @@ describe('fix with agent', () => {
     expect(calls[0]!.kind).toBe('workspace')
     expect(options.source).toMatchObject({ kind: 'worktree', cwd: '/repo', action: 'branch-off', baseBranch: 'feat/login' })
     expect(options.source.branchName).toMatch(/^temps-fix\/typeerror-boom-/)
-    expect(options.agent.config).toEqual({ provider: 'codex/gpt-5' })
-    expect(options.agent.prompt).toContain('TypeError: boom')
-    expect(options.agent.prompt).toContain('at checkout (cart.ts:12)')
-    expect(options.agent.labels).toEqual({ 'temps.project': 'shop', 'temps.errors': '5' })
+    expect(options.agent).toBeUndefined()
+    expect(calls[1]!.kind).toBe('workspace-agent')
+    const agentOpts = calls[1]!.options
+    expect(agentOpts.cwd).toBeUndefined()
+    expect(agentOpts.config).toEqual({ provider: 'codex/gpt-5' })
+    expect(agentOpts.prompt).toContain('TypeError: boom')
+    expect(agentOpts.prompt).toContain('at checkout (cart.ts:12)')
+    expect(agentOpts.labels).toEqual({ 'temps.project': 'shop', 'temps.errors': '5' })
   })
 
   test('works in this checkout with the first available provider when none is given', async () => {
@@ -247,6 +256,16 @@ describe('fix with agent', () => {
     const out = await h.fixErrors({ ...ws, groupIds: [5], provider: null, worktree: false }, paseo)
     expect(out.workspaceId).toBeNull()
     expect(calls[0]).toMatchObject({ kind: 'agent', options: { cwd: '/repo', config: { provider: 'claude' } } })
+  })
+
+  test('a Paseo failure says it was Paseo, not Temps', async () => {
+    const { h } = handlers(ok, errorRoutes)
+    const { paseo } = launcher()
+    paseo.workspaces.create = async () => {
+      throw new Error('createAgent requires provider and cwd')
+    }
+    const err = await h.fixErrors({ ...ws, groupIds: [5], provider: 'claude', worktree: true }, paseo).then(() => null, (e: Error) => e)
+    expect(err?.message).toBe('Paseo could not create the worktree: createAgent requires provider and cwd')
   })
 
   test('says so when no provider is available', async () => {
@@ -411,10 +430,10 @@ describe('quick actions', () => {
     const { paseo, calls } = launcher()
     const out = await h.agentTask({ ...ws, kind: 'speed', scope: 'project', provider: 'claude', worktree: true }, paseo)
     expect(agentTaskRpc.output.parse(out)).toEqual(out)
-    const prompt = calls[0]!.options.agent.prompt as string
+    const prompt = calls[1]!.options.prompt as string
     expect(prompt).toContain('LCP 3.2 s (fair)')
     expect(prompt.indexOf('/blog')).toBeLessThan(prompt.indexOf('/pricing'))
-    expect(calls[0]!.options.agent.labels).toMatchObject({ 'temps.task': 'speed' })
+    expect(calls[1]!.options.labels).toMatchObject({ 'temps.task': 'speed' })
     expect(out.message).toContain('speed up the slowest pages')
   })
 
@@ -433,7 +452,7 @@ describe('quick actions', () => {
     const { h, api } = handlers(ok, insightRoutes)
     const { paseo, calls } = launcher()
     await h.agentTask({ ...ws, kind: 'errors', scope: 'project', provider: 'claude', worktree: true }, paseo)
-    expect(calls[0]!.options.agent.prompt).toContain('all environments')
+    expect(calls[1]!.options.prompt).toContain('all environments')
     const call = api.calls.find((c) => c.url.includes('error-groups?'))!
     expect(new URL(call.url).searchParams.get('environment_id')).toBeNull()
   })
@@ -489,7 +508,7 @@ describe('auto-fix', () => {
     const { options } = calls[0]!
     expect(options.source).toMatchObject({ kind: 'worktree', cwd: '/repo', action: 'branch-off', baseBranch: 'main' })
     expect(options.source.branchName).toMatch(/^temps-autofix\/typeerror-boom-/)
-    expect(options.agent.labels).toMatchObject({ 'temps.autofix': 'true', 'temps.errors': '9' })
+    expect(calls[1]!.options.labels).toMatchObject({ 'temps.autofix': 'true', 'temps.errors': '9' })
     expect(notes.at(-1)).toEqual({ ok: true, ws: 'ws1' })
     const view = await later.view('github.com/acme/shop')
     expect(view).toMatchObject({ startedToday: 1, handled: 1, ready: true, rule: { projectSlug: 'shop' } })
