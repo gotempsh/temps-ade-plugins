@@ -142,6 +142,10 @@ export class TempsCore {
     return this.service.deploy((await this.context()).ctx)
   }
 
+  async createEnvironment(): Promise<string> {
+    return this.service.createBranchEnvironment((await this.context()).ctx)
+  }
+
   async rollback(deploymentId: number): Promise<string> {
     return this.service.rollback((await this.context()).ctx, deploymentId)
   }

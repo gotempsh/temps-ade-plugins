@@ -24,6 +24,12 @@ export interface TempsStatusView {
   dashboardUrl: string | null
   commit: string | null
   commitMessage: string | null
+  /** False when no Temps environment tracks the branch, so there is nothing to deploy to yet. */
+  hasEnvironment: boolean
+  /** Whether pushing a branch makes Temps create its preview environment; null when unknown. */
+  previewsEnabled: boolean | null
+  /** The project's preview settings page in Temps, or null. */
+  previewSettingsUrl: string | null
   /** Last successful deployment before the latest one, for "Roll back". */
   previousDeploymentId: number | null
   /** Agents in this workspace that can receive a message. */

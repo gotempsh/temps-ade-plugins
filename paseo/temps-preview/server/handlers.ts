@@ -145,6 +145,7 @@ export function createHandlers(deps: HandlerDeps) {
     status: (i: WorkspaceInput) => readable(() => service.status(toContext(i))),
     errors: (i: WorkspaceInput) => readable(async () => ({ errors: await service.errors(toContext(i)) })),
     deploy: (i: WorkspaceInput) => readable(async () => ({ message: await service.deploy(toContext(i)) })),
+    createEnvironment: (i: WorkspaceInput) => readable(async () => ({ message: await service.createBranchEnvironment(toContext(i)) })),
     rollback: (i: WorkspaceInput & { deploymentId: number }) =>
       readable(async () => ({ message: await service.rollback(toContext(i), i.deploymentId) })),
     errorMessage: (i: WorkspaceInput & { groupId: number }) =>

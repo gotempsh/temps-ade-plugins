@@ -138,6 +138,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { message }
     }),
   )
+  orca.panels.handle('temps.createEnvironment', () =>
+    guard(orca, async () => {
+      const message = await core.createEnvironment()
+      changed('deploy')
+      return { message }
+    }),
+  )
   orca.panels.handle('temps.rollback', ({ deploymentId }) =>
     guard(orca, async () => {
       const message = await core.rollback(deploymentId)

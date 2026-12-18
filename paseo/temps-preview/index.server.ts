@@ -4,6 +4,7 @@ import {
   bindRpc,
   buildFailureMessageRpc,
   checkInstanceRpc,
+  createEnvironmentRpc,
   deployRpc,
   instancesRpc,
   loginCancelRpc,
@@ -39,6 +40,7 @@ const contribute: PluginServerContribution = (server) => {
   server.handle(loginCancelRpc, (input) => h.loginCancel(input))
   server.handle(errorsRpc, (input) => h.errors(input))
   server.handle(deployRpc, (input) => h.deploy(input))
+  server.handle(createEnvironmentRpc, (input) => h.createEnvironment(input))
   server.handle(rollbackRpc, (input) => h.rollback(input))
   server.handle(errorMessageRpc, (input) => h.errorMessage(input))
   server.handle(buildFailureMessageRpc, (input) => h.buildFailureMessage(input))

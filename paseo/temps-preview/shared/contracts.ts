@@ -69,6 +69,9 @@ export const statusView = z.object({
   dashboardUrl: z.string().nullable(),
   commit: z.string().nullable(),
   commitMessage: z.string().nullable(),
+  hasEnvironment: z.boolean(),
+  previewsEnabled: z.boolean().nullable(),
+  previewSettingsUrl: z.string().nullable(),
   previousDeploymentId: z.number().int().nullable(),
   agentCount: z.number().int(),
   checkedAt: z.number(),
@@ -90,6 +93,8 @@ const text = z.object({ text: z.string() })
 export const statusRpc = defineRpc({ name: 'temps.status', input: workspaceInput, output: statusView })
 export const errorsRpc = defineRpc({ name: 'temps.errors', input: workspaceInput, output: z.object({ errors: z.array(errorItem) }) })
 export const deployRpc = defineRpc({ name: 'temps.deploy', input: workspaceInput, output: message })
+/** Creates a regular environment tracking the branch, then deploys it. */
+export const createEnvironmentRpc = defineRpc({ name: 'temps.create-environment', input: workspaceInput, output: message })
 export const rollbackRpc = defineRpc({
   name: 'temps.rollback',
   input: workspaceInput.extend({ deploymentId: z.number().int() }),

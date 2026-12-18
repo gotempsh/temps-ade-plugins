@@ -14,6 +14,7 @@ declare module 'orca' {
     'temps.login.poll': { input: { loginId: string }; output: PanelLoginState }
     'temps.login.cancel': { input: { loginId: string }; output: { ok: true } }
     'temps.deploy': { output: { message: string } }
+    'temps.createEnvironment': { output: { message: string } }
     'temps.rollback': { input: { deploymentId: number }; output: { message: string } }
     'temps.errors': { output: { errors: TempsErrorItem[] } }
     'temps.sendError': { input: { groupId: number }; output: { message: string } }

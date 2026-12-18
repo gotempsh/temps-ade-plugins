@@ -44,6 +44,7 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
       'GET /projects/7/error-groups': () => errorPage,
       'GET /projects/7/error-groups/5/events': () => errorPage,
       'GET /projects': () => ({ projects: [] }),
+      'POST /projects/7/environments': () => ({ id: 9 }),
       'POST /auth/cli/logout': () => new Response(null, { status: 204 }),
       'POST /auth/cli/device/start': () => ({ device_code: 'd', user_code: 'U', verification_uri: 'v', verification_uri_complete: 'v', expires_in: 600, interval: 1 }),
       'POST /auth/cli/device/poll': () => ({ status: 'authorization_pending' }),
@@ -58,6 +59,7 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
     await c.wakeEnvironment(7, 2)
     await c.checkAccess()
     await c.listProjects({ search: 'sh' })
+    await c.createEnvironment(7, { name: 'feat-login', branch: 'feat/login' })
     await c.revokeKey()
     await startDeviceLogin('https://t.test', 'test', f.fetch)
     await pollDeviceLogin('https://t.test', 'd', f.fetch)

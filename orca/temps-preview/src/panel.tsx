@@ -4,7 +4,6 @@
 import {
   atom,
   Badge,
-  Box,
   Button,
   Callout,
   Code,
@@ -20,7 +19,6 @@ import {
   on,
   plugin,
   read,
-  RelativeTime,
   Row,
   Select,
   Separator,
@@ -351,43 +349,50 @@ async function bindProject(instanceId: string, projectSlug: string | null): Prom
   }
 }
 
-function ProjectCard({ p, instanceId, v }: { p: TempsProjectItem; instanceId: string; v: TempsInstancesView }) {
+/** "just now", "5m ago", "3h ago", "2d ago", "4mo ago": Orca builds without RelativeTime show this. */
+export function ago(at: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - at) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m ago`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h}h ago`
+  const d = Math.round(h / 24)
+  if (d < 30) return `${d}d ago`
+  const mo = Math.round(d / 30)
+  return mo < 12 ? `${mo}mo ago` : `${Math.round(mo / 12)}y ago`
+}
+
+/** A whole-row press target: Orca's ListItem may hold any content as long as nothing inside it is pressable. */
+function ProjectRow({ p, instanceId, v }: { p: TempsProjectItem; instanceId: string; v: TempsInstancesView }) {
   const working = read(busy)
   const current = v.binding?.instanceId === instanceId && (v.binding.projectSlug ?? v.detectedSlug) === p.slug
   const detected = p.slug === v.detectedSlug
+  const checking = working === `bind:${p.slug}`
+  const note = checking
+    ? 'Checking…'
+    : [current ? 'In use here' : detected ? 'Matches the git remote' : null, p.lastDeployedAt ? `deployed ${ago(p.lastDeployedAt)}` : 'never deployed']
+        .filter(Boolean)
+        .join(' · ')
   return (
-    <Box direction="row" align="center" gap="sm" padding="sm" border={current ? 'accent' : true} radius="md" background="card">
-      <Image src={presetLogo(p.preset)} alt={p.preset ? `${p.preset} logo` : ''} size="sm" rounded />
-      <Box grow shrink minWidth={0} gap="none">
-        <Text weight="semibold" truncate>
-          {p.name}
-        </Text>
-        <Text muted size="xs" truncate>
-          {p.repo ?? p.slug}
-        </Text>
-        <Text muted size="xs">
-          {p.lastDeployedAt ? (
-            <>
-              {'Deployed '}
-              <RelativeTime at={p.lastDeployedAt} format="short" />
-            </>
-          ) : (
-            'Never deployed'
-          )}
-        </Text>
-      </Box>
-      <Stack gap="xs" align="end">
-        {current ? <Badge tone="accent">Current</Badge> : detected ? <Badge tone="success">Git remote</Badge> : null}
-        <Button
-          size="sm"
-          variant={detected && !current ? 'solid' : 'outline'}
-          disabled={working !== null || current}
-          onPress={() => bindProject(instanceId, p.slug)}
-        >
-          {working === `bind:${p.slug}` ? 'Checking…' : 'Use'}
-        </Button>
-      </Stack>
-    </Box>
+    <ListItem current={current} disabled={working !== null && !checking} onPress={current ? undefined : () => bindProject(instanceId, p.slug)}>
+      <Row gap="sm" align="center">
+        <Image src={presetLogo(p.preset)} alt={p.preset ? `${p.preset} logo` : ''} size="sm" rounded />
+        <Stack gap="none">
+          <Text weight="semibold" truncate>
+            {p.name}
+          </Text>
+          {p.repo && p.repo !== p.name ? (
+            <Text muted size="xs" truncate>
+              {p.repo}
+            </Text>
+          ) : null}
+          <Text size="xs" tone={current || detected ? 'accent' : undefined} muted={!current && !detected} truncate>
+            {note.charAt(0).toUpperCase() + note.slice(1)}
+          </Text>
+        </Stack>
+      </Row>
+    </ListItem>
   )
 }
 
@@ -451,11 +456,11 @@ function BindForm({ v }: { v: TempsInstancesView }) {
           {shown.search ? `No project matches "${shown.search}".` : 'No projects on this instance yet.'}
         </Text>
       ) : (
-        <Stack gap="xs">
+        <List label="Projects">
           {shown.projects.map((p) => (
-            <ProjectCard key={p.slug} p={p} instanceId={instanceId} v={v} />
+            <ProjectRow key={p.slug} p={p} instanceId={instanceId} v={v} />
           ))}
-        </Stack>
+        </List>
       )}
       {shown && pages > 1 ? (
         <Row justify="between" align="center">
@@ -505,6 +510,32 @@ function Manage({ v, first }: { v: TempsInstancesView; first: boolean }) {
 
 // ---- status ------------------------------------------------------------------
 
+/** Nothing tracks this branch: say what pushing will do, and offer an environment for it. */
+function NoEnvironment({ s }: { s: TempsStatusView }) {
+  const working = read(busy)
+  return (
+    <Stack gap="sm">
+      <Text muted size="sm">
+        {s.previewsEnabled === false
+          ? `Preview environments are off for ${s.projectSlug}, so pushing this branch will not deploy it.`
+          : `No preview yet. Push this branch and Temps creates its preview environment.`}
+      </Text>
+      <Row gap="xs" wrap align="center">
+        <Button
+          variant={s.previewsEnabled === false ? 'solid' : 'outline'}
+          icon="add"
+          disabled={working !== null}
+          tooltip="A regular environment: it deploys every push to this branch and stays until you delete it in Temps"
+          onPress={() => act('environment', () => plugin.request('temps.createEnvironment'))}
+        >
+          {working === 'environment' ? 'Creating…' : 'Create environment and deploy'}
+        </Button>
+        {s.previewsEnabled === false && s.previewSettingsUrl ? <Link href={s.previewSettingsUrl}>Turn on previews</Link> : null}
+      </Row>
+    </Stack>
+  )
+}
+
 function Status({ s }: { s: TempsStatusView }) {
   const working = read(busy)
   const canSend = s.agentCount > 0
@@ -522,29 +553,29 @@ function Status({ s }: { s: TempsStatusView }) {
           {s.commit ? ` · ${s.commit}` : ''}
           {s.commitMessage ? ` — ${s.commitMessage}` : ''}
         </Text>
-      ) : (
-        <Text muted size="sm">
-          No Temps environment tracks this branch yet. Push it with preview environments enabled, or deploy it now.
-        </Text>
-      )}
+      ) : null}
       {s.url ? <Link href={s.url}>{s.url}</Link> : null}
       {s.phase === 'building' ? <Spinner label="Deploying…" /> : null}
-      <Row gap="xs" wrap>
-        <Button icon="rocket" disabled={working !== null} onPress={() => act('deploy', () => plugin.request('temps.deploy'))}>
-          {working === 'deploy' ? 'Deploying…' : 'Deploy'}
-        </Button>
-        {s.previousDeploymentId !== null ? (
-          <Button
-            variant="outline"
-            disabled={working !== null}
-            tooltip={`Roll back to deployment #${s.previousDeploymentId}`}
-            onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
-          >
-            Roll back
+      {s.hasEnvironment ? (
+        <Row gap="xs" wrap>
+          <Button icon="rocket" disabled={working !== null} onPress={() => act('deploy', () => plugin.request('temps.deploy'))}>
+            {working === 'deploy' ? 'Deploying…' : 'Deploy'}
           </Button>
-        ) : null}
-        {s.dashboardUrl ? <Link href={s.dashboardUrl}>Open in Temps</Link> : null}
-      </Row>
+          {s.previousDeploymentId !== null ? (
+            <Button
+              variant="outline"
+              disabled={working !== null}
+              tooltip={`Roll back to deployment #${s.previousDeploymentId}`}
+              onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
+            >
+              Roll back
+            </Button>
+          ) : null}
+          {s.dashboardUrl ? <Link href={s.dashboardUrl}>Open in Temps</Link> : null}
+        </Row>
+      ) : (
+        <NoEnvironment s={s} />
+      )}
       {s.phase === 'failed' ? (
         <Button
           tone="danger"

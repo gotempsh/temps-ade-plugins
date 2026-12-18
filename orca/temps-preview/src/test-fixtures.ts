@@ -6,7 +6,13 @@ export const ready: TempsStatusView = {
   branch: 'feat/login', projectSlug: 'shop', phase: 'ready', label: 'Ready',
   summary: '', environmentName: 'feat-login', url: 'https://feat-login.shop.test',
   dashboardUrl: 'https://temps.test/projects/shop/deployments/300', commit: 'abcdef1', commitMessage: 'Fix login',
+  hasEnvironment: true, previewsEnabled: true, previewSettingsUrl: 'https://temps.test/projects/shop/settings/delivery?section=previews',
   previousDeploymentId: 299, agentCount: 1, checkedAt: 0,
+}
+/** No environment tracks the branch, and the project has previews off. */
+export const noEnvironment: TempsStatusView = {
+  ...ready, phase: 'none', label: 'No deployment', environmentName: null, url: null, dashboardUrl: null,
+  previousDeploymentId: null, hasEnvironment: false, previewsEnabled: false,
 }
 
 export const notConnected: TempsStatusView = {

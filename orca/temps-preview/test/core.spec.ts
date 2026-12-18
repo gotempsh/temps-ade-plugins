@@ -240,6 +240,39 @@ describe('actions', () => {
     expect(api.calls.at(-1)!.body).toEqual({ branch: 'feat/login', environment_id: 2, commit: null })
   })
 
+  test('with no environment for the branch, deploy explains instead of sending Temps an empty request', async () => {
+    const noPreviews = { ...project, enable_preview_environments: false }
+    const { core, api } = setup({}, { 'GET /projects/by-slug/shop': () => noPreviews, 'GET /projects/7/environments': () => [] })
+    const s = await core.status()
+    expect(s).toMatchObject({ hasEnvironment: false, previewsEnabled: false, previewSettingsUrl: 'https://temps.test/projects/shop/settings/delivery?section=previews' })
+    expect(await core.deploy().then(() => null, (e) => e.message)).toBe(
+      'No environment tracks feat/login, and preview environments are off for Shop. Turn them on, or create an environment for this branch.',
+    )
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  test('create environment names it after the branch and deploys it', async () => {
+    const { core, api } = setup({}, {
+      'GET /projects/by-slug/shop': () => project,
+      'GET /projects/7/environments': () => [],
+      'POST /projects/7/environments': (_u, body) => ({ ...previewEnv, id: 9, name: (body as { name: string }).name, is_preview: false }),
+      'POST /projects/7/trigger-pipeline': () => ({ message: 'ok', project_id: 7, environment_id: 9 }),
+    })
+    expect(await core.createEnvironment()).toBe('Created the feat-login environment for feat/login and started its first deploy.')
+    const posts = api.calls.filter((c) => c.method === 'POST')
+    expect(posts.map((c) => c.body)).toEqual([{ name: 'feat-login', branch: 'feat/login' }, { branch: 'feat/login', environment_id: 9, commit: null }])
+  })
+
+  test('Temps problem details are shown as sentences, not JSON', async () => {
+    const { core } = setup({}, {
+      ...base,
+      ...deploys(deployment({ status: 'completed' })),
+      'POST /projects/7/trigger-pipeline': () =>
+        new Response(JSON.stringify({ detail: 'Environment is protected', instance: '/error/bad-request' }), { status: 400 }),
+    })
+    expect(await core.deploy().then(() => null, (e) => e.message)).toBe('temps.test: Environment is protected.')
+  })
+
   test('deploy without a token is a readable error', async () => {
     const { core } = setup({ tokens: {} })
     await expect(core.deploy()).rejects.toThrow('Sign in to temps.test again.')

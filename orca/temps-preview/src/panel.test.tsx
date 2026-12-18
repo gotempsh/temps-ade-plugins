@@ -2,7 +2,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
-import { allProjectsOnA, noInstances, notConnected, oneInstance, projectPages, ready, twoInstances } from './test-fixtures'
+import { allProjectsOnA, noEnvironment, noInstances, notConnected, oneInstance, projectPages, ready, twoInstances } from './test-fixtures'
 const errors = [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }]
 
 function clean(view: { errors: readonly unknown[]; warnings: readonly string[]; refusals: readonly unknown[] }) {
@@ -112,8 +112,8 @@ test('several instances and no match: the person picks the instance, then a proj
   assert.ok(view.find({ text: 'Blog' }), 'instance a lists its projects first')
   await view.select({ label: 'Temps instance' }, 'b')
   assert.ok(!view.find({ text: 'Blog' }), 'switching instance shows that instance’s projects')
-  assert.ok(view.find({ text: 'Git remote' }), 'the project named by the git remote is marked')
-  await view.press({ role: 'button', text: 'Use' })
+  assert.ok(view.find({ text: /^Matches the git remote · deployed / }), 'the project named by the git remote is marked')
+  await view.press({ type: 'ListItem', text: /Shop/ })
   assert.deepEqual(bound, { instanceId: 'b', projectSlug: 'shop' })
   assert.ok(view.find({ text: 'This repository now uses Shop on Staging.' }))
   clean(view)
@@ -138,14 +138,15 @@ test('project cards: logos, last deploy, pages and search', async () => {
   assert.ok(view.find({ text: 'Page 1 of 2 · 12 projects' }))
   assert.equal(view.find({ type: 'Image' })?.props.src, 'assets/presets/nextjs.png', 'framework logo shown')
   assert.ok(view.find({ text: 'Never deployed' }))
+  assert.ok(!view.find({ role: 'button', text: 'Use' }), 'rows are the press target, no extra buttons')
   await view.press({ role: 'button', text: 'Next' })
   assert.ok(view.find({ text: 'Page 2 of 2 · 12 projects' }))
   assert.ok(view.find({ text: 'Mail' }), 'second page')
   await view.type({ label: 'Search projects' }, 'bill')
   await new Promise((r) => setTimeout(r, 400))
   assert.deepEqual(asked.at(-1), { instanceId: 'a', page: 1, search: 'bill' }, 'search goes to Temps, from page 1')
-  await view.press({ role: 'button', text: 'Use' })
-  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'billing' }, 'the only match is the one used')
+  await view.press({ type: 'ListItem', text: /Billing/ })
+  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'billing' }, 'pressing the row uses that project')
   clean(view)
   await view.unmount()
 })
@@ -171,6 +172,36 @@ test('projects cannot be listed: the slug can still be typed', async () => {
   assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop' })
   clean(view)
   await view.unmount()
+})
+
+test('no environment for the branch: no Deploy; explains previews and offers to create one', async () => {
+  let created = 0
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': () => (created ? ready : noEnvironment),
+        'temps.instances': oneInstance,
+        'temps.errors': { errors: [] },
+        'temps.createEnvironment': () => (created++, { message: 'Created the feat-login environment for feat/login and started its first deploy.' }),
+      },
+    }),
+  })
+  assert.ok(!view.find({ role: 'button', text: 'Deploy' }), 'Deploy would fail without an environment')
+  assert.ok(view.find({ text: 'Preview environments are off for shop, so pushing this branch will not deploy it.' }))
+  assert.ok(view.find({ text: 'Turn on previews' }))
+  await view.press({ role: 'button', text: 'Create environment and deploy' })
+  assert.equal(created, 1)
+  assert.ok(view.find({ text: 'Created the feat-login environment for feat/login and started its first deploy.' }))
+  clean(view)
+  await view.unmount()
+})
+
+test('relative times read naturally', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z')
+  assert.deepEqual(
+    [now - 5_000, now - 5 * 60_000, now - 3 * 3_600_000, now - 2 * 86_400_000, now - 100 * 86_400_000, now - 800 * 86_400_000].map((t) => panel.ago(t, now)),
+    ['just now', '5m ago', '3h ago', '2d ago', '3mo ago', '2y ago'],
+  )
 })
 
 test('failed build offers to send it to the agent; with no agent the button is disabled', async () => {

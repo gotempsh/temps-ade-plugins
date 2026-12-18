@@ -1,6 +1,6 @@
 // `orca plugin check .` renders the panel once per scenario with these stand-in worker answers.
 import { defineCheck } from 'orca/testing'
-import { noInstances, notConnected, oneInstance, projectsOnA, ready, twoInstances } from './test-fixtures'
+import { noEnvironment, noInstances, notConnected, oneInstance, projectsOnA, ready, twoInstances } from './test-fixtures'
 
 const noErrors = { errors: [] }
 
@@ -41,7 +41,7 @@ export default defineCheck({
   },
   noEnvironment: {
     requests: {
-      'temps.status': { ...ready, phase: 'none', label: 'No deployment', environmentName: null, url: null, dashboardUrl: null, previousDeploymentId: null },
+      'temps.status': noEnvironment,
       'temps.instances': oneInstance,
       'temps.projects': projectsOnA,
       'temps.errors': noErrors,

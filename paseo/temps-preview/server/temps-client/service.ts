@@ -265,6 +265,9 @@ export class TempsService {
       environmentName: null,
       url: null,
       dashboardUrl: null,
+      hasEnvironment: false,
+      previewsEnabled: null,
+      previewSettingsUrl: null,
       commit: null,
       commitMessage: null,
       previousDeploymentId: null,
@@ -290,6 +293,9 @@ export class TempsService {
       environmentName: s.environment?.name ?? null,
       url: s.url,
       dashboardUrl: s.dashboardUrl,
+      hasEnvironment: s.environment !== null,
+      previewsEnabled: s.project.enable_preview_environments ?? null,
+      previewSettingsUrl: `${r.client.baseUrl}/projects/${encodeURIComponent(s.project.slug)}/settings/delivery?section=previews`,
       commit: s.latest?.commit_hash?.slice(0, 7) ?? null,
       commitMessage: s.latest?.commit_message?.split('\n')[0] ?? null,
       previousDeploymentId: await this.previousReady(r.client, s),
@@ -309,8 +315,30 @@ export class TempsService {
   async deploy(ctx: ServiceContext | null): Promise<string> {
     const r = await this.require(ctx)
     const s = await this.branchStatus(r)
-    const res = await this.wrap(r, () => r.client.triggerDeploy(s.project.id, { branch: r.ctx.branch, environmentId: s.environment?.id }))
+    if (!s.environment) {
+      throw new UserError(
+        s.project.enable_preview_environments
+          ? `No environment tracks ${r.ctx.branch} yet. Push the branch and Temps creates its preview, or create an environment for it.`
+          : `No environment tracks ${r.ctx.branch}, and preview environments are off for ${s.project.name}. Turn them on, or create an environment for this branch.`,
+      )
+    }
+    const env = s.environment
+    const res = await this.wrap(r, () => r.client.triggerDeploy(s.project.id, { branch: r.ctx.branch, environmentId: env.id }))
     return res.message || `Deploy of ${r.ctx.branch} started.`
+  }
+
+  /**
+   * Create a regular environment that tracks this branch and deploy it. Unlike a preview, Temps
+   * keeps it (and deploys every push to the branch) until someone deletes it.
+   */
+  async createBranchEnvironment(ctx: ServiceContext | null): Promise<string> {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    if (s.environment) throw new UserError(`${s.environment.name} already tracks ${r.ctx.branch}.`)
+    const name = environmentName(r.ctx.branch)
+    const env = await this.wrap(r, () => r.client.createEnvironment(s.project.id, { name, branch: r.ctx.branch }))
+    await this.wrap(r, () => r.client.triggerDeploy(s.project.id, { branch: r.ctx.branch, environmentId: env.id }))
+    return `Created the ${env.name} environment for ${r.ctx.branch} and started its first deploy.`
   }
 
   async rollback(ctx: ServiceContext | null, deploymentId: number): Promise<string> {
@@ -359,13 +387,32 @@ export function setupFor(e: unknown): TempsSetupNeed {
 }
 
 /** `where` names the instance, e.g. "temps.example.com". */
+/** The `detail` (or `title`) of a Temps problem+json body, or null when the body is not one. */
+function problemDetail(body: string): string | null {
+  try {
+    const p = JSON.parse(body) as { detail?: unknown; title?: unknown }
+    const text = typeof p.detail === 'string' && p.detail ? p.detail : typeof p.title === 'string' ? p.title : null
+    return text ? (/[.!?]$/.test(text) ? text : `${text}.`) : null
+  } catch {
+    return null
+  }
+}
+
+/** An environment name for a branch, as Temps names previews: lowercase, dashes, at most 40. */
+export function environmentName(branch: string): string {
+  const slug = branch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
+  return slug || 'branch'
+}
+
 export function describeApiError(e: unknown, projectSlug: string, where = 'Temps'): string {
   if (e instanceof UserError) return e.message
   if (e instanceof TempsApiError) {
     if (e.status === 401) return `${where} rejected the API token. Sign in again.`
     if (e.status === 403) return `This API token cannot access that project on ${where}.`
     if (e.status === 404 && e.path.startsWith('/projects/by-slug/')) return `${where} has no project "${projectSlug}". Choose the project for this repository.`
-    return `Temps returned ${e.status}: ${e.body.slice(0, 160) || 'no details'}`
+    const detail = problemDetail(e.body)
+    if (detail) return `${where}: ${detail}`
+    return `${where} returned ${e.status}${e.body ? `: ${e.body.slice(0, 160)}` : ''}`
   }
   return `Could not reach Temps: ${(e as Error)?.message ?? String(e)}`
 }

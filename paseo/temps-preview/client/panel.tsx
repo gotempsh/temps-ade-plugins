@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   buildFailureMessageRpc,
+  createEnvironmentRpc,
   deployRpc,
   errorMessageRpc,
   errorsRpc,
@@ -50,6 +51,7 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
   const { login, signIn, cancel } = useSignIn(() => void refresh())
   const listErrors = useRpc(errorsRpc)
   const deploy = useRpc(deployRpc)
+  const createEnvironment = useRpc(createEnvironmentRpc)
   const rollback = useRpc(rollbackRpc)
   const errorMessage = useRpc(errorMessageRpc)
   const buildFailureMessage = useRpc(buildFailureMessageRpc)
@@ -183,7 +185,11 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
               {view.commitMessage ? ` — ${view.commitMessage}` : ''}
             </Text>
           ) : (
-            <Text style={muted}>No Temps environment tracks this branch yet. Push it with preview environments enabled, or deploy it now.</Text>
+            <Text style={muted}>
+              {view.previewsEnabled === false
+                ? `Preview environments are off for ${view.projectSlug}, so pushing this branch will not deploy it.`
+                : 'No preview yet. Push this branch and Temps creates its preview environment.'}
+            </Text>
           )}
 
           {view.url ? (
@@ -193,7 +199,20 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
           ) : null}
 
           <View style={[styles.row, styles.wrap]}>
-            <Btn theme={theme} label={busy === 'deploy' ? 'Deploying…' : 'Deploy'} disabled={!!busy} onPress={() => act('deploy', () => deploy(input))} primary />
+            {view.hasEnvironment ? (
+              <Btn theme={theme} label={busy === 'deploy' ? 'Deploying…' : 'Deploy'} disabled={!!busy} onPress={() => act('deploy', () => deploy(input))} primary />
+            ) : (
+              <Btn
+                theme={theme}
+                label={busy === 'environment' ? 'Creating…' : 'Create environment and deploy'}
+                disabled={!!busy}
+                onPress={() => act('environment', () => createEnvironment(input))}
+                primary={view.previewsEnabled === false}
+              />
+            )}
+            {!view.hasEnvironment && view.previewsEnabled === false && view.previewSettingsUrl ? (
+              <Btn theme={theme} label="Turn on previews" onPress={() => void openExternalUrl(view.previewSettingsUrl!)} subtle />
+            ) : null}
             {view.previousDeploymentId !== null ? (
               <Btn
                 theme={theme}

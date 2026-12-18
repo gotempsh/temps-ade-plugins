@@ -134,6 +134,11 @@ export class TempsClient {
     return this.request("GET", `/projects/by-slug/${encodeURIComponent(slug)}`);
   }
 
+  /** A regular (not preview) environment tracking `branch`; Temps keeps it until it is deleted. */
+  createEnvironment(projectId: number, input: { name: string; branch: string }): Promise<Environment> {
+    return this.request("POST", `/projects/${projectId}/environments`, { name: input.name, branch: input.branch });
+  }
+
   listEnvironments(projectId: number): Promise<Environment[]> {
     return this.request("GET", `/projects/${projectId}/environments`);
   }
