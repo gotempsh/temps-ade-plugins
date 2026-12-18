@@ -2,7 +2,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
-import { noInstances, notConnected, oneInstance, ready, twoInstances } from './test-fixtures'
+import { noInstances, notConnected, oneInstance, projectsOnA, ready, twoInstances } from './test-fixtures'
 const errors = [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }]
 
 function clean(view: { errors: readonly unknown[]; warnings: readonly string[]; refusals: readonly unknown[] }) {
@@ -102,6 +102,8 @@ test('several instances and no match: the person picks the instance and project'
         'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose the Temps instance and project for this repository.' }),
         'temps.instances': (): TempsInstancesView => ({ ...twoInstances, activeInstanceId: bound ? 'b' : null }),
         'temps.errors': { errors: [] },
+        'temps.projects': ({ instanceId }: { instanceId: string }) =>
+          instanceId === 'b' ? { instanceId: 'b', projects: [{ slug: 'shop', name: 'Shop' }], complete: true } : projectsOnA,
         'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on Staging.' }),
       },
     }),
@@ -109,8 +111,52 @@ test('several instances and no match: the person picks the instance and project'
   assert.ok(view.summary().includes('Callout accent "Which project is this?"'))
   await view.select({ label: 'Temps instance' }, 'b')
   await view.press({ role: 'button', text: 'Use for this repository' })
-  assert.deepEqual(bound, { instanceId: 'b', projectSlug: null }, 'an empty slug keeps guessing from the git remote')
+  assert.deepEqual(bound, { instanceId: 'b', projectSlug: 'shop' }, 'the project guessed from the git remote is preselected')
   assert.ok(view.find({ text: 'This repository now uses Shop on Staging.' }))
+  clean(view)
+  await view.unmount()
+})
+
+test('no git checkout found: the project picker still shows, listing the instance projects', async () => {
+  let bound: unknown = null
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Could not tell which project on temps.test this repository deploys to. Choose it.' }),
+        'temps.instances': (): TempsInstancesView => ({ ...oneInstance, repo: 'workspace:ws1', checkout: null, remote: null, detectedSlug: null }),
+        'temps.errors': { errors: [] },
+        'temps.projects': projectsOnA,
+        'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on temps.test.' }),
+      },
+    }),
+  })
+  assert.ok(view.find({ text: 'Use for this repository' }), 'the form is there without a checkout')
+  await view.select({ label: 'Project' }, 'shop')
+  await view.press({ role: 'button', text: 'Use for this repository' })
+  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop' })
+  clean(view)
+  await view.unmount()
+})
+
+test('projects cannot be listed: the slug can still be typed', async () => {
+  let bound: unknown = null
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': { ...notConnected, setup: 'project', problem: 'Choose it.' },
+        'temps.instances': { ...oneInstance, detectedSlug: null },
+        'temps.errors': { errors: [] },
+        'temps.projects': () => {
+          throw new Error('This API token cannot access that project on temps.test.')
+        },
+        'temps.bind': (input) => ((bound = input), { message: 'ok' }),
+      },
+    }),
+  })
+  assert.ok(view.find({ text: 'Could not list projects: This API token cannot access that project on temps.test.' }))
+  await view.type({ label: 'Project slug' }, 'shop')
+  await view.press({ role: 'button', text: 'Use for this repository' })
+  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop' })
   clean(view)
   await view.unmount()
 })

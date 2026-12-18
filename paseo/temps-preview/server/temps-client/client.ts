@@ -123,6 +123,13 @@ export class TempsClient {
     await this.send("POST", "/auth/cli/logout", "application/json");
   }
 
+  /** One page of projects, newest Temps allows is 100 per page. */
+  listProjects(opts: { page?: number; perPage?: number; search?: string } = {}): Promise<{ projects: Project[]; total: number }> {
+    const q = new URLSearchParams({ page: String(opts.page ?? 1), per_page: String(opts.perPage ?? 100) });
+    if (opts.search) q.set("search", opts.search);
+    return this.request("GET", `/projects?${q}`);
+  }
+
   getProjectBySlug(slug: string): Promise<Project> {
     return this.request("GET", `/projects/by-slug/${encodeURIComponent(slug)}`);
   }

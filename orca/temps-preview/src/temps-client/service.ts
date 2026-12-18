@@ -6,12 +6,14 @@ import { errorHeading, formatBuildFailureForAgent, formatErrorForAgent, phaseLab
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus } from './types'
-import type { TempsErrorItem, TempsInstancesView, TempsSetupNeed, TempsStatusView } from './view'
+import type { TempsErrorItem, TempsInstancesView, TempsProjectList, TempsSetupNeed, TempsStatusView } from './view'
 
 export interface ServiceContext {
   branch: string
   /** Checkout directory, to guess the project from its git remote. */
   path: string | null
+  /** Key for this workspace's choices when it has neither a git remote nor a known checkout. */
+  fallbackKey?: string | null
 }
 
 export interface ServiceDeps {
@@ -37,6 +39,7 @@ type Unresolved = { problem: string; setup: TempsSetupNeed; projectSlug: string 
 interface RepoInfo {
   key: string | null
   detectedSlug: string | null
+  remote: string | null
 }
 
 /** How long "no instance has this project" is remembered before probing the instances again. */
@@ -54,7 +57,7 @@ export class TempsService {
 
   private async repo(ctx: ServiceContext | null): Promise<RepoInfo> {
     const remote = ctx?.path ? await this.deps.gitRemote(ctx.path) : null
-    return { key: repoKey(remote, ctx?.path ?? null), detectedSlug: slugFromRemote(remote) }
+    return { key: repoKey(remote, ctx?.path ?? null) ?? ctx?.fallbackKey ?? null, detectedSlug: slugFromRemote(remote), remote }
   }
 
   private client(instance: TempsInstance, token: string): TempsClient {
@@ -141,10 +144,12 @@ export class TempsService {
   /** Instances (without tokens) and what this workspace's repository uses, for a setup form. */
   async instances(ctx: ServiceContext | null): Promise<TempsInstancesView> {
     const list = await this.deps.store.list()
-    const { key, detectedSlug } = await this.repo(ctx)
+    const { key, detectedSlug, remote } = await this.repo(ctx)
     const binding = key ? (await this.deps.store.bindings())[key] ?? null : null
     const r = await this.resolve(ctx)
     return {
+      checkout: ctx?.path ?? null,
+      remote: remote ? repoKey(remote, null) : null,
       instances: await Promise.all(list.map(async (i) => ({ ...i, signedIn: !!(await this.deps.store.getToken(i.id)) }))),
       repo: key,
       detectedSlug,
@@ -173,6 +178,29 @@ export class TempsService {
     }
     this.found.clear()
     return upsertInstance(this.deps.store, { serverUrl: client.baseUrl, token, name: input.name })
+  }
+
+  /** Projects on one instance, for a picker. Capped at 500; more than that and the slug is typed. */
+  async projects(instanceId: string): Promise<TempsProjectList> {
+    const instance = (await this.deps.store.list()).find((i) => i.id === instanceId)
+    if (!instance) throw new UserError('That Temps instance was removed.')
+    const token = await this.deps.store.getToken(instance.id)
+    if (!token) throw new UserError(`Sign in to ${instance.name} again.`)
+    const client = this.client(instance, token)
+    const projects: TempsProjectList['projects'] = []
+    let total = 0
+    try {
+      for (let page = 1; page <= 5; page++) {
+        const res = await client.listProjects({ page, perPage: 100 })
+        total = res.total
+        projects.push(...res.projects.map((p) => ({ slug: p.slug, name: p.name })))
+        if (res.projects.length < 100 || projects.length >= total) break
+      }
+    } catch (e) {
+      throw new UserError(describeApiError(e, '', instance.name))
+    }
+    projects.sort((a, b) => a.name.localeCompare(b.name))
+    return { instanceId, projects, complete: projects.length >= total }
   }
 
   /** Remove an instance and its token. A key the plugin minted through sign-in is revoked first. */

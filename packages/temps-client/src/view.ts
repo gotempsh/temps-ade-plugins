@@ -49,11 +49,22 @@ export interface TempsInstanceItem {
   signedIn: boolean
 }
 
+/** Projects on one instance, for a picker. `complete` is false when the list was cut short. */
+export interface TempsProjectList {
+  instanceId: string
+  projects: { slug: string; name: string }[]
+  complete: boolean
+}
+
 /** What a setup form shows: every instance, and what this workspace's repository uses. */
 export interface TempsInstancesView {
   instances: TempsInstanceItem[]
   /** The repository key bindings are stored under, or null without a workspace. */
   repo: string | null
+  /** What the plugin found for this workspace, shown so a wrong guess is visible. */
+  checkout: string | null
+  /** The git remote, without credentials, or null when there is none. */
+  remote: string | null
   detectedSlug: string | null
   binding: { instanceId: string; projectSlug: string | null } | null
   activeInstanceId: string | null

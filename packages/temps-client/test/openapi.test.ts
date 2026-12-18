@@ -57,6 +57,7 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
     await c.rollback(7, 150)
     await c.wakeEnvironment(7, 2)
     await c.checkAccess()
+    await c.listProjects({ search: 'sh' })
     await c.revokeKey()
     await startDeviceLogin('https://t.test', 'test', f.fetch)
     await pollDeviceLogin('https://t.test', 'd', f.fetch)

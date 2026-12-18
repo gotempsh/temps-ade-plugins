@@ -9,6 +9,7 @@ import {
   type ServiceContext,
   type TempsErrorItem,
   type TempsInstancesView,
+  type TempsProjectList,
   type TempsStatusView,
 } from './temps-client/index'
 
@@ -27,6 +28,7 @@ export function forPanel(state: LoginState): PanelLoginState {
 export interface WorkspaceContext {
   workspaceId?: string
   branch: string
+  displayName?: string
   terminals: { id: string; title?: string }[]
 }
 
@@ -43,7 +45,7 @@ export interface CoreHost {
   clientName: string
   readContext(): Promise<WorkspaceContext | null>
   /** Path of the workspace checkout, to guess the project from its git remote. */
-  workspacePath(workspaceId: string | undefined): Promise<string | null>
+  workspacePath(workspace: WorkspaceContext): Promise<string | null>
   gitRemote(path: string): Promise<string | null>
   listAgents(workspaceId: string | undefined): Promise<AgentInfo[]>
   sendText(terminalId: string, text: string): Promise<boolean>
@@ -78,7 +80,10 @@ export class TempsCore {
   private async context(): Promise<{ ctx: ServiceContext | null; workspaceId?: string }> {
     const w = await this.host.readContext()
     if (!w) return { ctx: null }
-    return { ctx: { branch: w.branch, path: await this.host.workspacePath(w.workspaceId) }, workspaceId: w.workspaceId }
+    const path = await this.host.workspacePath(w).catch(() => null)
+    // Without a checkout path the choice is still remembered, under the workspace itself.
+    const fallbackKey = w.workspaceId ? `workspace:${w.workspaceId}` : w.displayName ? `workspace-name:${w.displayName}` : null
+    return { ctx: { branch: w.branch, path, fallbackKey }, workspaceId: w.workspaceId }
   }
 
   async status(): Promise<TempsStatusView> {
@@ -100,6 +105,10 @@ export class TempsCore {
 
   removeInstance(id: string): Promise<void> {
     return this.service.removeInstance(id)
+  }
+
+  projects(instanceId: string): Promise<TempsProjectList> {
+    return this.service.projects(instanceId)
   }
 
   async bind(input: { instanceId: string; projectSlug?: string | null }): Promise<string> {

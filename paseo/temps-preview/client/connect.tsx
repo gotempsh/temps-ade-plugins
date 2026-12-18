@@ -18,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import {
   bindRpc,
+  projectsRpc,
   checkInstanceRpc,
   loginCancelRpc,
   loginPollRpc,
@@ -29,6 +30,9 @@ import {
   type LoginStateView,
   type TempsSettingsValues,
 } from '../shared/contracts'
+
+/** Picker value for typing a slug instead of choosing from the list. */
+const OTHER = '__other__'
 
 const LOGIN_POLL_MS = 2_000
 
@@ -256,13 +260,52 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
   const [instanceId, setInstanceId] = useState(view.activeInstanceId ?? view.instances[0]?.id ?? '')
   const [slug, setSlug] = useState('')
   const [saving, setSaving] = useState(false)
+  const listProjects = useRpc(projectsRpc)
+  const [listed, setListed] = useState<{ instanceId: string; projects: { slug: string; name: string }[]; complete: boolean } | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  const [choice, setChoice] = useState('')
 
-  if (view.instances.length === 0 || !view.repo) return null
+  useEffect(() => {
+    if (!instanceId) return
+    let live = true
+    setListError(null)
+    listProjects({ instanceId }).then(
+      (list) => {
+        if (!live) return
+        setListed(list)
+        const guess = view.detectedSlug
+        setChoice(list.projects.length === 0 ? OTHER : list.projects.some((p) => p.slug === guess) ? guess! : list.projects[0]!.slug)
+      },
+      (e) => {
+        if (!live) return
+        setListed(null)
+        setListError((e as Error).message)
+        setChoice(OTHER)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [instanceId])
+
+  if (view.instances.length === 0) return null
+  if (!view.repo) {
+    return (
+      <SettingsSection title="This repository">
+        <SettingsCard>
+          <SettingsRow label="Open a workspace with a checkout to choose its Temps project." />
+        </SettingsCard>
+      </SettingsSection>
+    )
+  }
+  const current = listed?.instanceId === instanceId ? listed : null
+  const typing = choice === OTHER || !current
+  const projectSlug = typing ? slug.trim() : choice
 
   async function save() {
     setSaving(true)
     try {
-      const r = await bind({ ...workspace, instanceId, projectSlug: slug.trim() || null })
+      const r = await bind({ ...workspace, instanceId, projectSlug: projectSlug || null })
       if (await update((v) => ({ ...v, bindings: { ...v.bindings, [r.repo]: r.binding } }))) {
         toast.show(r.message, { variant: 'success' })
         onBound?.()
@@ -277,7 +320,7 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
   return (
     <SettingsSection title="This repository">
       <SettingsCard>
-        <SettingsRow label={view.repo} />
+        <SettingsRow label={view.remote ?? view.checkout ?? view.repo} />
         {view.instances.length > 1 ? (
           <SettingsSelect
             label="Temps instance"
@@ -286,16 +329,30 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
             onValueChange={setInstanceId}
           />
         ) : null}
-        <SettingsInput
-          label="Project slug"
-          hint={view.detectedSlug ? `Leave empty to use "${view.detectedSlug}", from the git remote.` : 'The project this repository deploys to.'}
-          placeholder={view.detectedSlug ?? 'my-app'}
-          onChangeText={setSlug}
-        />
+        {current && current.projects.length > 0 ? (
+          <SettingsSelect
+            label="Project"
+            value={choice}
+            options={[
+              ...current.projects.map((p) => ({ label: p.name === p.slug ? p.slug : `${p.name} (${p.slug})`, value: p.slug })),
+              { label: current.complete ? 'Another slug…' : 'Not listed; type its slug…', value: OTHER },
+            ]}
+            onValueChange={setChoice}
+          />
+        ) : null}
+        {listError ? <SettingsRow label={`Could not list projects: ${listError}`} /> : null}
+        {typing ? (
+          <SettingsInput
+            label="Project slug"
+            hint={view.detectedSlug ? `Leave empty to use "${view.detectedSlug}", from the git remote.` : 'The project this repository deploys to.'}
+            placeholder={view.detectedSlug ?? 'my-app'}
+            onChangeText={setSlug}
+          />
+        ) : null}
         <SettingsAction
           label="Check the project on that instance"
           actionLabel={saving ? 'Checking…' : 'Use for this repository'}
-          disabled={!instanceId || (!slug.trim() && !view.detectedSlug) || saving}
+          disabled={!instanceId || (!projectSlug && !(typing && view.detectedSlug)) || saving}
           onPress={() => void save()}
         />
       </SettingsCard>

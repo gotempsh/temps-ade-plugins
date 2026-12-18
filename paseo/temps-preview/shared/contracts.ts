@@ -112,6 +112,8 @@ export const instancesView = z.object({
     z.object({ id: z.string(), name: z.string(), serverUrl: z.string(), email: z.string().nullable(), minted: z.boolean(), signedIn: z.boolean() }),
   ),
   repo: z.string().nullable(),
+  checkout: z.string().nullable(),
+  remote: z.string().nullable(),
   detectedSlug: z.string().nullable(),
   binding: projectBinding.nullable(),
   activeInstanceId: z.string().nullable(),
@@ -133,6 +135,17 @@ export const bindRpc = defineRpc({
   name: 'temps.bind',
   input: workspaceInput.extend({ instanceId: z.string(), projectSlug: z.string().nullable() }),
   output: z.object({ message: z.string(), repo: z.string(), binding: projectBinding }),
+})
+
+/** Projects on one instance, for the picker. */
+export const projectsRpc = defineRpc({
+  name: 'temps.projects',
+  input: z.object({ instanceId: z.string() }),
+  output: z.object({
+    instanceId: z.string(),
+    projects: z.array(z.object({ slug: z.string(), name: z.string() })),
+    complete: z.boolean(),
+  }),
 })
 
 /** Revokes a key sign-in created. The client then drops the instance from settings. */

@@ -9,6 +9,7 @@ import {
   loginCancelRpc,
   loginPollRpc,
   loginStartRpc,
+  projectsRpc,
   revokeInstanceRpc,
   errorMessageRpc,
   errorsRpc,
@@ -31,6 +32,7 @@ const contribute: PluginServerContribution = (server) => {
   server.handle(instancesRpc, (input) => h.instances(input))
   server.handle(checkInstanceRpc, (input) => h.checkInstance(input))
   server.handle(bindRpc, (input) => h.bind(input))
+  server.handle(projectsRpc, (input) => h.projects(input))
   server.handle(revokeInstanceRpc, (input) => h.revokeInstance(input))
   server.handle(loginStartRpc, (input) => h.loginStart(input))
   server.handle(loginPollRpc, (input) => h.loginPoll(input))

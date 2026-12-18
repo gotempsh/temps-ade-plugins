@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { PanelLoginState } from './core'
-import type { TempsErrorItem, TempsInstancesView, TempsStatusView } from './temps-client/view'
+import type { TempsErrorItem, TempsInstancesView, TempsProjectList, TempsStatusView } from './temps-client/view'
 
 declare module 'orca' {
   interface PluginRequests {
@@ -8,6 +8,7 @@ declare module 'orca' {
     'temps.instances': { output: TempsInstancesView }
     'temps.addInstance': { input: { serverUrl: string; token: string; name?: string | null }; output: { message: string } }
     'temps.removeInstance': { input: { id: string }; output: { message: string } }
+    'temps.projects': { input: { instanceId: string }; output: TempsProjectList }
     'temps.bind': { input: { instanceId: string; projectSlug?: string | null }; output: { message: string } }
     'temps.login.start': { input: { serverUrl: string; name?: string | null }; output: { loginId: string; state: PanelLoginState } }
     'temps.login.poll': { input: { loginId: string }; output: PanelLoginState }

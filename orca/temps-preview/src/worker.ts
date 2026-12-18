@@ -35,15 +35,23 @@ function gitRemote(path: string): Promise<string | null> {
   })
 }
 
+function onlyOne<T>(items: T[]): T | undefined {
+  return items.length === 1 ? items[0] : undefined
+}
+
 export function orcaHost(orca: OrcaWorkerApi): CoreHost {
   return {
     store: orcaStore(orca),
     clientName: `Orca on ${hostname() || 'this computer'}`,
     readContext: () => orca.host.call('workspace.readContext'),
-    async workspacePath(workspaceId) {
-      if (!workspaceId) return null
+    async workspacePath(current) {
       const { workspaces } = await orca.host.call('workspace.list')
-      return workspaces.find((w) => w.id === workspaceId)?.path ?? null
+      const match =
+        (current.workspaceId ? workspaces.find((w) => w.id === current.workspaceId) : undefined) ??
+        onlyOne(workspaces.filter((w) => w.name === current.displayName && w.branch === current.branch)) ??
+        onlyOne(workspaces.filter((w) => w.branch === current.branch && current.branch !== ''))
+      if (!match) orca.log(`No checkout found for workspace ${current.workspaceId ?? current.displayName}`)
+      return match?.path ?? null
     },
     gitRemote,
     async listAgents(workspaceId) {
@@ -87,6 +95,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { message: 'Instance removed.' }
     }),
   )
+  orca.panels.handle('temps.projects', ({ instanceId }) => guard(orca, () => core.projects(instanceId)))
   orca.panels.handle('temps.bind', (input) =>
     guard(orca, async () => {
       const message = await core.bind(input)

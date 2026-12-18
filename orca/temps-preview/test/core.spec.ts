@@ -32,7 +32,7 @@ function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetc
     store,
     clientName: 'Orca on test',
     readContext: async () => st.ctx,
-    workspacePath: async (id) => (id === 'ws1' ? '/repo' : null),
+    workspacePath: async (w) => (w.workspaceId === 'ws1' ? '/repo' : null),
     gitRemote: async () => st.remote,
     listAgents: async () => st.agents,
     sendText: async (terminalId, text) => {
@@ -164,6 +164,26 @@ describe('several instances', () => {
     expect(v.instances.map((i) => [i.id, i.signedIn])).toEqual([['a', true], ['b', false]])
     expect(v).toMatchObject({ repo: 'github.com/acme/shop', detectedSlug: 'shop' })
     expect(JSON.stringify(v)).not.toContain('tk_')
+  })
+})
+
+describe('no checkout found', () => {
+  test('the workspace still gets a picker, and the choice is kept under the workspace', async () => {
+    const { core, store } = setup({ ctx: { workspaceId: 'ws9', branch: 'main', terminals: [] } }, base)
+    expect(await core.status()).toMatchObject({ setup: 'project' })
+    const view = await core.instances()
+    expect(view).toMatchObject({ repo: 'workspace:ws9', checkout: null, remote: null })
+    expect(await core.bind({ instanceId: 'a', projectSlug: 'shop' })).toContain('Shop')
+    expect(store.bound.get('workspace:ws9')).toEqual({ instanceId: 'a', projectSlug: 'shop' })
+    expect((await core.status()).setup).not.toBe('project')
+  })
+
+  test('projects on an instance are listed by name for the picker', async () => {
+    const { core } = setup({}, {
+      'GET /projects': () => ({ projects: [{ ...project, slug: 'zeta', name: 'Zeta' }, project], total: 2, page: 1, per_page: 100 }),
+    })
+    const list = await core.projects('a')
+    expect(list).toEqual({ instanceId: 'a', projects: [{ slug: project.slug, name: project.name }, { slug: 'zeta', name: 'Zeta' }], complete: true })
   })
 })
 
