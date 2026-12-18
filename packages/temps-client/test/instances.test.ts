@@ -70,6 +70,15 @@ describe('LoginSessions', () => {
     expect(store.tokens.get(saved!.id)).toBe('tk_new')
   })
 
+  test('a relative approval link from Temps becomes a full URL on that server', async () => {
+    const f = fakeFetch({
+      'POST /auth/cli/device/start': () => ({ device_code: 'd', user_code: 'BDA8-95A9', verification_uri: '/cli-login', verification_uri_complete: '/cli-login/BDA8-95A9', expires_in: 60, interval: 2 }),
+    })
+    const s = new LoginSessions(memoryStore(), { clientName: 'test', fetch: f.fetch })
+    const { state } = await s.start('https://temps.example.com/api/')
+    expect(state).toMatchObject({ verificationUrl: 'https://temps.example.com/cli-login/BDA8-95A9' })
+  })
+
   test('denied and expired end the sign-in with a message', async () => {
     const denied = sessions(() => ({ status: 'access_denied' }))
     const d = await denied.s.start('https://t')

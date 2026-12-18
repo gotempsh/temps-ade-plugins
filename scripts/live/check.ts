@@ -167,6 +167,7 @@ if (!adminEmail || !adminPasswordFile) {
     assert(state.status === 'pending', show(state))
     console.log(`      code ${state.userCode}, page ${state.verificationUrl}`)
     assert(state.verificationUrl.includes(state.userCode), 'the page link carries the code')
+    assert(state.verificationUrl.startsWith(`${seed.serverUrl}/`), `the page link must be a full URL on the server: ${state.verificationUrl}`)
 
     const approve = await fetch(`${seed.serverUrl}/api/auth/cli/device/approve`, {
       method: 'POST',

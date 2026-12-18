@@ -83,6 +83,15 @@ export async function upsertInstance(
   return instance;
 }
 
+/** Temps may answer with a path ("/cli-login/ABCD-1234"); browsers need the full URL. */
+export function absoluteUrl(link: string, serverUrl: string): string {
+  try {
+    return new URL(link, `${normalizeBaseUrl(serverUrl)}/`).toString();
+  } catch {
+    return link;
+  }
+}
+
 export type LoginState =
   | { status: "pending"; userCode: string; verificationUrl: string; expiresAt: number }
   | { status: "approved"; instance: TempsInstance; apiKey: string }
@@ -122,7 +131,7 @@ export class LoginSessions {
     const state: LoginState = {
       status: "pending",
       userCode: s.user_code,
-      verificationUrl: s.verification_uri_complete || s.verification_uri,
+      verificationUrl: absoluteUrl(s.verification_uri_complete || s.verification_uri, url),
       expiresAt: this.now() + s.expires_in * 1000,
     };
     const intervalMs = Math.max(1000, (s.interval || 2) * 1000);

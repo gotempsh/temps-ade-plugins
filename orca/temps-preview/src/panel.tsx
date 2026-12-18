@@ -108,9 +108,9 @@ async function openSignInPage(): Promise<void> {
   if (l?.state.status !== 'pending') return
   try {
     const r = await shell.openExternal(l.state.verificationUrl)
-    if (!r.opened) set(notice, { tone: 'warning', text: 'Open the link below to approve the sign-in.' })
+    if (!r.opened) set(notice, { tone: 'warning', text: 'The browser did not open. Copy the address below into it.' })
   } catch {
-    set(notice, { tone: 'warning', text: 'Open the link below to approve the sign-in.' })
+    set(notice, { tone: 'warning', text: 'The browser did not open. Copy the address below into it.' })
   }
 }
 
@@ -194,7 +194,11 @@ function LoginWaiting({ l }: { l: { serverUrl: string; state: PanelLoginState } 
           Cancel
         </Button>
       </Row>
-      <Link href={l.state.verificationUrl}>{l.state.verificationUrl}</Link>
+      <Text muted size="xs">
+        If the browser did not open, go to this address:
+      </Text>
+      <Code block>{l.state.verificationUrl}</Code>
+      <Link href={l.state.verificationUrl}>Open it from here</Link>
     </Stack>
   )
 }

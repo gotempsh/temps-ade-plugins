@@ -4,6 +4,7 @@
 // settings in Paseo.
 import { openExternalUrl, useRpc, useSettings } from '@getpaseo/plugin/client'
 import {
+  copyText,
   ExternalLink,
   SettingsAction,
   SettingsCard,
@@ -124,6 +125,12 @@ export function SignInWaiting({ state, onCancel }: { state: LoginStateView; onCa
       <SettingsRow label={`Approve the sign-in in your browser. Check it shows ${state.userCode}.`} hint="Waiting for approval…">
         <ExternalLink href={state.verificationUrl}>Open sign-in page</ExternalLink>
       </SettingsRow>
+      <SettingsAction
+        label="If the browser did not open, go to:"
+        hint={state.verificationUrl}
+        actionLabel="Copy address"
+        onPress={() => void copyText(state.verificationUrl)}
+      />
       <SettingsAction label="Changed your mind?" actionLabel="Cancel" onPress={onCancel} />
     </SettingsCard>
   )
