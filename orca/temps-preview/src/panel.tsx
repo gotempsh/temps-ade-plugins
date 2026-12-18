@@ -7,6 +7,7 @@ import {
   Button,
   Callout,
   Card,
+  Grid,
   Code,
   Collapsible,
   EmptyState,
@@ -31,6 +32,7 @@ import {
   Switch,
   Stack,
   Text,
+  ui,
   type PanelContext,
   type Tone,
 } from 'orca'
@@ -765,17 +767,13 @@ function ScopeBar({ s }: { s: TempsStatusView }) {
   )
 }
 
-/** One figure of the at-a-glance card; the title opens its tab. */
-function Stat({ title, value, detail, tone, open }: { title: string; value: string; detail?: string; tone?: Tone; open?: Tab }) {
+/** One figure of the at-a-glance card: label, value, detail, all left-aligned. */
+function Stat({ title, value, detail, tone }: { title: string; value: string; detail?: string; tone?: Tone; open?: Tab }) {
   return (
     <Stack gap="none">
-      {open ? (
-        <Link onPress={() => set(tab, open)}>{title}</Link>
-      ) : (
-        <Text muted size="xs">
-          {title}
-        </Text>
-      )}
+      <Text muted size="xs" truncate>
+        {title}
+      </Text>
       <Heading level={2}>
         <Text tone={tone} weight="semibold">
           {value}
@@ -790,23 +788,10 @@ function Stat({ title, value, detail, tone, open }: { title: string; value: stri
   )
 }
 
-/** Figures two per row. */
+/** Figures in as many equal columns as the panel fits (one column on Orca without Grid). */
 function Stats({ items }: { items: Parameters<typeof Stat>[0][] }) {
-  const rows: (typeof items)[] = []
-  for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2))
-  return (
-    <Card>
-      <Stack gap="md">
-        {rows.map((r) => (
-          <Row key={r[0]!.title} gap="md" justify="between" align="start">
-            {r.map((it) => (
-              <Stat key={it.title} {...it} />
-            ))}
-          </Row>
-        ))}
-      </Stack>
-    </Card>
-  )
+  const cells = items.map((it) => <Stat key={it.title} {...it} />)
+  return <Card>{ui.has('Grid') ? <Grid minItemWidth="xs" gap="md">{cells}</Grid> : <Stack gap="md">{cells}</Stack>}</Card>
 }
 
 function Vitals({ vitals }: { vitals: TempsVital[] }) {
