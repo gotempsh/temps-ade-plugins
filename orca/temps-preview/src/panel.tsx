@@ -637,73 +637,77 @@ function NoEnvironment({ s }: { s: TempsStatusView }) {
   )
 }
 
+/** Domains as small link chips: custom first; pending ones in amber; details on hover. */
 function Domains({ s }: { s: TempsStatusView }) {
-  if (s.domains.length === 0) return s.url ? <Link href={s.url}>{s.url.replace(/^https?:\/\//, '')}</Link> : null
-  const row = (d: TempsStatusView['domains'][number]) => (
-    <Row key={d.url} gap="xs" align="center">
-      <Link href={d.url}>{d.url.replace(/^https?:\/\//, '')}</Link>
-      <Text muted size="xs" truncate>
-        {[d.custom ? 'custom' : null, d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
-          .filter(Boolean)
-          .join(' · ')}
-      </Text>
-    </Row>
-  )
+  const list = s.domains.length ? s.domains : s.url ? [{ url: s.url, custom: false, status: null, redirectTo: null }] : []
+  if (list.length === 0) return null
   return (
-    <Stack gap="xs">
-      {s.domains.slice(0, 2).map(row)}
-      {s.domains.length > 2 ? (
-        <Collapsible title={`${s.domains.length - 2} more domains`}>
-          <Stack gap="xs">{s.domains.slice(2).map(row)}</Stack>
-        </Collapsible>
-      ) : null}
-    </Stack>
+    <Row gap="xs" wrap>
+      {list.map((d) => (
+        <Button
+          key={d.url}
+          size="xs"
+          variant="outline"
+          icon="link"
+          tone={d.status && d.status !== 'active' ? 'warning' : undefined}
+          tooltip={[d.url, d.custom ? 'custom domain' : 'Temps domain', d.status ?? null, d.redirectTo ? `redirects to ${d.redirectTo}` : null].filter(Boolean).join(' · ')}
+          onPress={() => shell.openExternal(d.url)}
+        >
+          {d.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+        </Button>
+      ))}
+    </Row>
   )
 }
 
-/** This branch: phase, domains and deploy actions. */
+/** This branch in two lines: badges and icon actions, then the domains. */
 function Status({ s }: { s: TempsStatusView }) {
   const working = read(busy)
   const o = read(overview)
   return (
     <Card>
-      <Stack gap="sm">
+      <Stack gap="xs">
         <Row justify="between" align="center">
-          <Text weight="semibold" truncate>
-            {s.branch}
-          </Text>
-          <Badge tone={TONE[s.phase]}>{s.label}</Badge>
+          <Row gap="xs" align="center" wrap>
+            <Text weight="semibold" truncate>
+              {s.branch}
+            </Text>
+            <Badge tone={TONE[s.phase]}>{s.label}</Badge>
+            {s.environmentName ? <Badge>{s.environmentName}</Badge> : null}
+            {s.commit ? <Badge>{s.commit}</Badge> : null}
+          </Row>
+          <Row gap="none" align="center">
+            {s.hasEnvironment ? (
+              <IconButton
+                icon="rocket"
+                size="sm"
+                label={working === 'deploy' ? 'Deploying…' : 'Deploy this branch'}
+                disabled={working !== null}
+                onPress={() => act('deploy', () => plugin.request('temps.deploy'))}
+              />
+            ) : null}
+            {s.hasEnvironment && s.previousDeploymentId !== null ? (
+              <IconButton
+                icon="layers"
+                size="sm"
+                label={`Roll back to deployment #${s.previousDeploymentId}`}
+                disabled={working !== null}
+                onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
+              />
+            ) : null}
+            {o || s.dashboardUrl ? (
+              <IconButton icon="open-external" size="sm" label="Open in Temps" onPress={() => shell.openExternal(s.dashboardUrl ?? o!.links.project)} />
+            ) : null}
+          </Row>
         </Row>
-        {s.environmentName ? (
-          <Text muted size="xs">
-            {s.environmentName}
-            {s.commit ? ` · ${s.commit}` : ''}
-            {s.commitMessage ? ` — ${s.commitMessage}` : ''}
+        {s.commitMessage ? (
+          <Text muted size="xs" truncate>
+            {s.commitMessage}
           </Text>
         ) : null}
         <Domains s={s} />
         {s.phase === 'building' ? <Spinner label="Deploying…" /> : null}
-        {s.hasEnvironment ? (
-          <Row gap="xs" wrap align="center">
-            <Button icon="rocket" size="sm" disabled={working !== null} onPress={() => act('deploy', () => plugin.request('temps.deploy'))}>
-              {working === 'deploy' ? 'Deploying…' : 'Deploy'}
-            </Button>
-            {s.previousDeploymentId !== null ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={working !== null}
-                tooltip={`Roll back to deployment #${s.previousDeploymentId}`}
-                onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
-              >
-                Roll back
-              </Button>
-            ) : null}
-            {o ? <Link href={o.links.project}>Open in Temps</Link> : null}
-          </Row>
-        ) : (
-          <NoEnvironment s={s} />
-        )}
+        {s.hasEnvironment ? null : <NoEnvironment s={s} />}
       </Stack>
     </Card>
   )

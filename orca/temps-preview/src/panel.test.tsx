@@ -27,15 +27,15 @@ test('ready preview: status, URL, actions and errors', async () => {
     }),
   })
   assert.ok(view.find({ text: 'Ready' }), 'phase badge')
-  assert.ok(view.find({ type: 'Link', text: 'shop.acme.com' }), 'preview link')
-  assert.ok(view.find({ text: /feat-login · abcdef1/ }))
-  const hrefs = view.findAll({ type: 'Link' }).map((l) => String(l.props.href))
-  assert.deepEqual(hrefs.slice(0, 2), ['https://shop.acme.com', 'https://www.shop.acme.com'], 'custom domains first')
-  assert.equal(view.find({ type: 'Collapsible' })?.props.title, '1 more domains', 'the rest are folded away')
+  assert.ok(view.find({ type: 'Badge', text: 'feat-login' }), 'environment badge')
+  assert.ok(view.find({ type: 'Badge', text: 'abcdef1' }), 'commit badge')
+  const chips = view.findAll({ type: 'Button' }).filter((b) => b.props.icon === 'link')
+  assert.deepEqual(chips.map((b) => b.text), ['shop.acme.com', 'www.shop.acme.com', 'feat-login.shop.test'], 'custom domains first, as link chips')
+  assert.equal(chips[1]!.props.tone, 'warning', 'a pending domain stands out')
 
-  await view.press({ role: 'button', text: 'Deploy' })
+  await view.press({ label: 'Deploy this branch' })
   assert.ok(view.find({ text: 'Pipeline triggered' }), 'shows the result')
-  await view.press({ role: 'button', text: 'Roll back' })
+  await view.press({ label: 'Roll back to deployment #299' })
   await view.press({ role: 'button', text: 'Errors' })
   await view.press({ text: /TypeError: boom/ })
   assert.deepEqual(calls, ['deploy', 'rollback 299', 'send 5'])
@@ -279,7 +279,7 @@ test('no environment for the branch: no Deploy; explains previews and offers to 
       },
     }),
   })
-  assert.ok(!view.find({ role: 'button', text: 'Deploy' }), 'Deploy would fail without an environment')
+  assert.ok(!view.find({ label: 'Deploy this branch' }), 'Deploy would fail without an environment')
   assert.ok(view.find({ text: 'Preview environments are off for shop, so pushing this branch will not deploy it.' }))
   assert.ok(view.find({ text: 'Turn on previews' }))
   await view.press({ role: 'button', text: 'Create environment and deploy' })
@@ -322,7 +322,7 @@ test('a worker error is shown, not thrown', async () => {
       },
     }),
   })
-  await view.press({ role: 'button', text: 'Deploy' })
+  await view.press({ label: 'Deploy this branch' })
   assert.ok(view.find({ text: 'Temps returned 500: boom' }))
   clean(view)
   await view.unmount()

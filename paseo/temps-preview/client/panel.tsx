@@ -2,7 +2,7 @@
 // work to Paseo agents. Detail tabs show traffic, page speed, errors and traces. Text sent to an existing
 // agent goes into its composer; the person reviews and sends it.
 import { openExternalUrl, useAgent, useAgents, useComposers, useRpc, useWorkspace, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client'
-import { useToast } from '@getpaseo/plugin/client/ui'
+import { Icon, useToast } from '@getpaseo/plugin/client/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
@@ -262,53 +262,63 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
 
       {ready ? (
         <>
-          {/* This branch: status, domains and deploy actions. */}
+          {/* This branch: badges and icon actions, then the domains as link chips. */}
           <View style={card}>
             <View style={styles.row}>
-              <Text style={t(styles.branch)} numberOfLines={1}>
-                {view.branch}
-              </Text>
-              <Pill theme={theme} color={phaseColor(theme, view.phase)} label={view.label} />
+              <View style={[styles.row, styles.wrap, styles.flex]}>
+                <Icon name="git-branch" size={14} color={c.foregroundMuted} />
+                <Text style={t(styles.branch)} numberOfLines={1}>
+                  {view.branch}
+                </Text>
+                <Pill theme={theme} color={phaseColor(theme, view.phase)} label={view.label} />
+                {view.environmentName ? <Pill theme={theme} color={c.foregroundMuted} label={view.environmentName} /> : null}
+                {view.commit ? <Pill theme={theme} color={c.foregroundMuted} label={view.commit} /> : null}
+              </View>
+              <View style={styles.iconRow}>
+                {view.hasEnvironment ? (
+                  <IconBtn theme={theme} icon="rocket" label={busy === 'deploy' ? 'Deploying…' : 'Deploy this branch'} disabled={!!busy} onPress={() => act('deploy', () => deploy(input))} />
+                ) : null}
+                {view.hasEnvironment && view.previousDeploymentId !== null ? (
+                  <IconBtn
+                    theme={theme}
+                    icon="undo-2"
+                    label={`Roll back to deployment #${view.previousDeploymentId}`}
+                    disabled={!!busy}
+                    onPress={() => act('rollback', () => rollback({ ...input, deploymentId: view.previousDeploymentId! }))}
+                  />
+                ) : null}
+                {view.dashboardUrl || o ? (
+                  <IconBtn theme={theme} icon="external-link" label="Open in Temps" onPress={() => void openExternalUrl(view.dashboardUrl ?? o!.links.project)} />
+                ) : null}
+              </View>
             </View>
-            {view.environmentName ? (
-              <Text style={[muted, styles.small]} numberOfLines={2}>
-                {view.environmentName}
-                {view.commit ? ` · ${view.commit}` : ''}
-                {view.commitMessage ? ` — ${view.commitMessage}` : ''}
+            {view.commitMessage ? (
+              <Text style={[muted, styles.small]} numberOfLines={1}>
+                {view.commitMessage}
               </Text>
-            ) : (
-              <Text style={[muted, styles.small]}>
-                {view.previewsEnabled === false
-                  ? `Preview environments are off for ${view.projectSlug}, so pushing this branch will not deploy it.`
-                  : 'No preview yet. Push this branch and Temps creates its preview environment.'}
-              </Text>
-            )}
+            ) : null}
             <Domains theme={theme} domains={view.domains} fallback={view.url} />
-            <View style={[styles.row, styles.wrap]}>
-              {view.hasEnvironment ? (
-                <Btn theme={theme} label={busy === 'deploy' ? 'Deploying…' : 'Deploy'} disabled={!!busy} onPress={() => act('deploy', () => deploy(input))} primary />
-              ) : (
-                <Btn
-                  theme={theme}
-                  label={busy === 'environment' ? 'Creating…' : 'Create environment and deploy'}
-                  disabled={!!busy}
-                  onPress={() => act('environment', () => createEnvironment(input))}
-                  primary={view.previewsEnabled === false}
-                />
-              )}
-              {!view.hasEnvironment && view.previewsEnabled === false && view.previewSettingsUrl ? (
-                <Btn theme={theme} label="Turn on previews" onPress={() => void openExternalUrl(view.previewSettingsUrl!)} subtle />
-              ) : null}
-              {view.previousDeploymentId !== null ? (
-                <Btn
-                  theme={theme}
-                  label="Roll back"
-                  disabled={!!busy}
-                  onPress={() => act('rollback', () => rollback({ ...input, deploymentId: view.previousDeploymentId! }))}
-                />
-              ) : null}
-              {o ? <Btn theme={theme} label="Open in Temps" onPress={() => void openExternalUrl(o.links.project)} subtle /> : null}
-            </View>
+            {view.hasEnvironment ? null : (
+              <>
+                <Text style={[muted, styles.small]}>
+                  {view.previewsEnabled === false
+                    ? `Preview environments are off for ${view.projectSlug}, so pushing this branch will not deploy it.`
+                    : 'No preview yet. Push this branch and Temps creates its preview environment.'}
+                </Text>
+                <View style={[styles.row, styles.wrap]}>
+                  <Btn
+                    theme={theme}
+                    label={busy === 'environment' ? 'Creating…' : 'Create environment and deploy'}
+                    disabled={!!busy}
+                    onPress={() => act('environment', () => createEnvironment(input))}
+                    primary={view.previewsEnabled === false}
+                  />
+                  {view.previewsEnabled === false && view.previewSettingsUrl ? (
+                    <Btn theme={theme} label="Turn on previews" onPress={() => void openExternalUrl(view.previewSettingsUrl!)} subtle />
+                  ) : null}
+                </View>
+              </>
+            )}
           </View>
 
           {view.phase === 'failed' ? (
@@ -760,37 +770,48 @@ function TraceList(p: { theme: Theme; title: string; traces: NonNullable<Overvie
   )
 }
 
+/** Domains as small link chips: custom first, pending ones in amber. */
 function Domains(p: { theme: Theme; domains: StatusView['domains']; fallback: string | null }) {
   const c = p.theme.colors
-  const [all, setAll] = useState(false)
-  if (p.domains.length === 0) {
-    return p.fallback ? (
-      <Pressable accessibilityRole="link" onPress={() => void openExternalUrl(p.fallback!)}>
-        <Text style={{ color: c.accent }}>{p.fallback.replace(/^https?:\/\//, '')}</Text>
-      </Pressable>
-    ) : null
-  }
-  const shown = all ? p.domains : p.domains.slice(0, 2)
+  const list = p.domains.length ? p.domains : p.fallback ? [{ url: p.fallback, custom: false, status: null, redirectTo: null }] : []
+  if (list.length === 0) return null
   return (
-    <View style={styles.domains}>
-      {shown.map((d) => (
-        <Pressable key={d.url} accessibilityRole="link" onPress={() => void openExternalUrl(d.url)} style={styles.domainRow}>
-          <Text style={{ color: d.status && d.status !== 'active' ? c.foregroundMuted : c.accent, flexShrink: 1 }} numberOfLines={1}>
-            {d.url.replace(/^https?:\/\//, '')}
-          </Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
-            {[d.custom ? 'custom' : null, d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
-              .filter(Boolean)
-              .join(' · ')}
-          </Text>
-        </Pressable>
-      ))}
-      {p.domains.length > 2 ? (
-        <Pressable onPress={() => setAll(!all)}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{all ? 'Fewer domains' : `${p.domains.length - 2} more domains`}</Text>
-        </Pressable>
-      ) : null}
+    <View style={[styles.row, styles.wrap]}>
+      {list.map((d) => {
+        const pending = !!d.status && d.status !== 'active'
+        const color = pending ? c.statusWarning : c.foreground
+        return (
+          <Pressable
+            key={d.url}
+            accessibilityRole="link"
+            accessibilityLabel={[d.url, d.custom ? 'custom domain' : 'Temps domain', d.status, d.redirectTo ? `redirects to ${d.redirectTo}` : null].filter(Boolean).join(', ')}
+            onPress={() => void openExternalUrl(d.url)}
+            style={({ pressed }) => [styles.chip, { borderColor: pending ? c.statusWarning : c.border, opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Icon name={d.redirectTo ? 'corner-up-right' : 'link'} size={12} color={pending ? c.statusWarning : c.foregroundMuted} />
+            <Text style={{ color, fontSize: 12 }} numberOfLines={1}>
+              {d.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+            </Text>
+          </Pressable>
+        )
+      })}
     </View>
+  )
+}
+
+function IconBtn(p: { theme: Theme; icon: string; label: string; onPress(): void; disabled?: boolean }) {
+  const c = p.theme.colors
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={p.label}
+      disabled={p.disabled}
+      onPress={p.onPress}
+      hitSlop={6}
+      style={({ pressed }) => [styles.iconBtn, { opacity: p.disabled ? 0.4 : pressed ? 0.6 : 1 }]}
+    >
+      <Icon name={p.icon} size={16} color={c.foreground} />
+    </Pressable>
   )
 }
 
@@ -1031,5 +1052,8 @@ const styles = StyleSheet.create({
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 2 },
   box: { width: 16, height: 16, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   domains: { gap: 4 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, maxWidth: '100%' },
+  iconRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  iconBtn: { padding: 4, borderRadius: 6 },
   domainRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
 })
