@@ -6,18 +6,23 @@ export const ready: TempsStatusView = {
   branch: 'feat/login', projectSlug: 'shop', phase: 'ready', label: 'Ready',
   summary: '', environmentName: 'feat-login', url: 'https://feat-login.shop.test',
   dashboardUrl: 'https://temps.test/projects/shop/deployments/300', commit: 'abcdef1', commitMessage: 'Fix login',
+  domains: [
+    { url: 'https://shop.acme.com', custom: true, status: 'active', redirectTo: null },
+    { url: 'https://www.shop.acme.com', custom: true, status: 'pending', redirectTo: null },
+    { url: 'https://feat-login.shop.test', custom: false, status: null, redirectTo: null },
+  ],
   hasEnvironment: true, previewsEnabled: true, previewSettingsUrl: 'https://temps.test/projects/shop/settings/delivery?section=previews',
   previousDeploymentId: 299, agentCount: 1, checkedAt: 0,
 }
 /** No environment tracks the branch, and the project has previews off. */
 export const noEnvironment: TempsStatusView = {
-  ...ready, phase: 'none', label: 'No deployment', environmentName: null, url: null, dashboardUrl: null,
+  ...ready, phase: 'none', label: 'No deployment', environmentName: null, url: null, dashboardUrl: null, domains: [],
   previousDeploymentId: null, hasEnvironment: false, previewsEnabled: false,
 }
 
 export const notConnected: TempsStatusView = {
   ...ready, configured: false, problem: "Connect a Temps instance to see this workspace's previews.", setup: 'server',
-  instanceId: null, instanceName: null, phase: 'none', label: 'No deployment', environmentName: null, url: null,
+  instanceId: null, instanceName: null, phase: 'none', label: 'No deployment', environmentName: null, url: null, domains: [],
 }
 
 const a = { id: 'a', name: 'temps.test', serverUrl: 'https://temps.test', email: 'dev@temps.test', minted: true, signedIn: true }

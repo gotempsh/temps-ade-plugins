@@ -1,14 +1,17 @@
 import type {
   BranchStatus,
+  CustomDomain,
   DeployPhase,
   Deployment,
   DeploymentJob,
   DeploymentList,
   Environment,
+  EnvironmentDomain,
   ErrorEvent,
   ErrorGroup,
   Paginated,
   Project,
+  TraceSummary,
   TriggerPipelineResponse,
 } from "./types";
 
@@ -19,6 +22,13 @@ export interface TempsClientOptions {
   token: string;
   /** Injected for hosts that provide their own fetch, and for tests. */
   fetch?: typeof fetch;
+}
+
+/** A time window for analytics, performance and traces; ISO 8601 times. */
+export interface InsightWindow {
+  start: string;
+  end: string;
+  environmentId?: number;
 }
 
 export class TempsApiError extends Error {
@@ -132,6 +142,63 @@ export class TempsClient {
 
   getProjectBySlug(slug: string): Promise<Project> {
     return this.request("GET", `/projects/by-slug/${encodeURIComponent(slug)}`);
+  }
+
+  listCustomDomains(projectId: number): Promise<{ domains: CustomDomain[]; total: number }> {
+    return this.request("GET", `/projects/${projectId}/custom-domains`);
+  }
+
+  listEnvironmentDomains(projectId: number, envId: number): Promise<EnvironmentDomain[]> {
+    return this.request("GET", `/projects/${projectId}/environments/${envId}/domains`);
+  }
+
+  // ---- insights (read-only; used by agent tools) ----------------------------
+
+  private query(params: Record<string, string | number | boolean | undefined | null>): string {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+    return q.toString();
+  }
+
+  generalStats(projectId: number, w: InsightWindow): Promise<Record<string, unknown>> {
+    return this.request("GET", `/analytics/general-stats?${this.query({ start_date: w.start, end_date: w.end, project_ids: projectId, environment_id: w.environmentId })}`);
+  }
+
+  pagePaths(projectId: number, w: InsightWindow, limit = 10): Promise<{ page_paths: Record<string, unknown>[]; total_count: number }> {
+    return this.request("GET", `/analytics/page-paths?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId, limit })}`);
+  }
+
+  analyticsEvents(projectId: number, w: InsightWindow, limit = 10): Promise<Record<string, unknown>[]> {
+    return this.request("GET", `/analytics/events?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId, limit })}`);
+  }
+
+  performanceMetrics(projectId: number, w: InsightWindow): Promise<Record<string, unknown>> {
+    return this.request("GET", `/performance/metrics?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId })}`);
+  }
+
+  pageMetrics(projectId: number, w: InsightWindow): Promise<{ groups: Record<string, unknown>[]; total_events: number }> {
+    return this.request("GET", `/performance/page-metrics?${this.query({ project_id: projectId, start_date: w.start, end_date: w.end, environment_id: w.environmentId, group_by: "path" })}`);
+  }
+
+  traceSummaries(
+    projectId: number,
+    w: InsightWindow & { status?: "ok" | "error"; minDurationMs?: number; sortBy?: "start_time" | "duration"; limit?: number },
+  ): Promise<{ data: TraceSummary[]; total?: number | null }> {
+    return this.request("GET", `/otel/trace-summaries?${this.query({
+      project_id: projectId,
+      start_time: w.start,
+      end_time: w.end,
+      environment_id: w.environmentId,
+      status: w.status,
+      min_duration_ms: w.minDurationMs,
+      sort_by: w.sortBy,
+      sort_order: "desc",
+      limit: w.limit ?? 20,
+    })}`);
+  }
+
+  trace(projectId: number, traceId: string): Promise<Record<string, unknown>> {
+    return this.request("GET", `/otel/traces/${projectId}/${encodeURIComponent(traceId)}`);
   }
 
   /** A regular (not preview) environment tracking `branch`; Temps keeps it until it is deleted. */

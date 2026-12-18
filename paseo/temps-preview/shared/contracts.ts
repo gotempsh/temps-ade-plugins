@@ -69,6 +69,7 @@ export const statusView = z.object({
   dashboardUrl: z.string().nullable(),
   commit: z.string().nullable(),
   commitMessage: z.string().nullable(),
+  domains: z.array(z.object({ url: z.string(), custom: z.boolean(), status: z.string().nullable(), redirectTo: z.string().nullable() })),
   hasEnvironment: z.boolean(),
   previewsEnabled: z.boolean().nullable(),
   previewSettingsUrl: z.string().nullable(),
@@ -93,6 +94,20 @@ const text = z.object({ text: z.string() })
 export const statusRpc = defineRpc({ name: 'temps.status', input: workspaceInput, output: statusView })
 export const errorsRpc = defineRpc({ name: 'temps.errors', input: workspaceInput, output: z.object({ errors: z.array(errorItem) }) })
 export const deployRpc = defineRpc({ name: 'temps.deploy', input: workspaceInput, output: message })
+/**
+ * Starts a new agent to fix the chosen errors. `provider` is "provider" or "provider/model" (the
+ * workspace's latest agent's, from the client); null lets the server pick an available one.
+ */
+export const fixErrorsRpc = defineRpc({
+  name: 'temps.fix-errors',
+  input: workspaceInput.extend({
+    groupIds: z.array(z.number().int()).min(1).max(20),
+    provider: z.string().nullable(),
+    worktree: z.boolean(),
+  }),
+  output: z.object({ message: z.string(), workspaceId: z.string().nullable() }),
+})
+
 /** Creates a regular environment tracking the branch, then deploys it. */
 export const createEnvironmentRpc = defineRpc({ name: 'temps.create-environment', input: workspaceInput, output: message })
 export const rollbackRpc = defineRpc({

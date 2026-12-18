@@ -596,7 +596,22 @@ function Status({ s }: { s: TempsStatusView }) {
           {s.commitMessage ? ` — ${s.commitMessage}` : ''}
         </Text>
       ) : null}
-      {s.url ? <Link href={s.url}>{s.url}</Link> : null}
+      {s.domains.length > 0 ? (
+        <Stack gap="xs">
+          {s.domains.map((d) => (
+            <Row key={d.url} gap="xs" align="center">
+              <Link href={d.url}>{d.url.replace(/^https?:\/\//, '')}</Link>
+              <Text muted size="xs" truncate>
+                {[d.custom ? 'custom' : null, d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </Row>
+          ))}
+        </Stack>
+      ) : s.url ? (
+        <Link href={s.url}>{s.url}</Link>
+      ) : null}
       {s.phase === 'building' ? <Spinner label="Deploying…" /> : null}
       {s.hasEnvironment ? (
         <Row gap="xs" wrap>

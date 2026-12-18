@@ -24,6 +24,8 @@ export interface TempsStatusView {
   dashboardUrl: string | null
   commit: string | null
   commitMessage: string | null
+  /** Every address of the branch's environment: custom domains first, then the ones Temps gives it. */
+  domains: TempsDomain[]
   /** False when no Temps environment tracks the branch, so there is nothing to deploy to yet. */
   hasEnvironment: boolean
   /** Whether pushing a branch makes Temps create its preview environment; null when unknown. */
@@ -35,6 +37,16 @@ export interface TempsStatusView {
   /** Agents in this workspace that can receive a message. */
   agentCount: number
   checkedAt: number
+}
+
+export interface TempsDomain {
+  url: string
+  /** A domain someone added (not one Temps generated). */
+  custom: boolean
+  /** Custom domains: "active", "pending", "failed"...; null for Temps' own. */
+  status: string | null
+  /** Where it redirects, when it is a redirect. */
+  redirectTo: string | null
 }
 
 export interface TempsErrorItem {

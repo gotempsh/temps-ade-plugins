@@ -2,7 +2,7 @@
 
 A right-sidebar panel that follows the focused workspace's branch:
 
-- Temps preview status, URL and commit; **Deploy** and **Roll back** (to the last good deployment)
+- Temps preview status and commit, and every domain of the environment (custom domains first); **Deploy** and **Roll back** (to the last good deployment)
 - Open runtime errors on that preview; click one to paste it, with its stack trace, into the agent
 - When the build failed, **Send build failure to agent** pastes the failed step and its log tail
 

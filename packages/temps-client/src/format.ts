@@ -29,20 +29,46 @@ export function errorHeading(group: Pick<ErrorGroup, "title" | "error_type">): s
   return !group.error_type || title.startsWith(group.error_type) ? title : `${group.error_type}: ${title}`;
 }
 
-/** Markdown message that a coding agent can act on directly. */
-export function formatErrorForAgent(status: BranchStatus, group: ErrorGroup, event?: ErrorEvent | null): string {
+/** One error group as Markdown: heading, counts, dates and the latest stack trace. */
+export function formatErrorDetails(group: ErrorGroup, event?: ErrorEvent | null, commit?: string | null): string {
   const lines = [
-    `A runtime error is happening on the Temps preview for branch \`${status.branch}\`` +
-      (status.url ? ` (${status.url})` : "") + ". Please find the cause and fix it.",
-    "",
-    `**${errorHeading(group)}**`,
+    `**${errorHeading(group)}** (Temps error #${group.id})`,
     `- Occurrences: ${group.total_count}${group.affected_users ? `, users affected: ${group.affected_users}` : ""}`,
     `- First seen: ${group.first_seen} — last seen: ${group.last_seen}`,
   ];
-  if (status.latest?.commit_hash) lines.push(`- Deployed commit: ${status.latest.commit_hash.slice(0, 12)}`);
+  if (commit) lines.push(`- Deployed commit: ${commit.slice(0, 12)}`);
   const stack = event ? extractStack(event.data) : null;
   if (stack) lines.push("", "Stack trace:", "```", stack, "```");
   return lines.join("\n");
+}
+
+/** Markdown message that a coding agent can act on directly. */
+export function formatErrorForAgent(status: BranchStatus, group: ErrorGroup, event?: ErrorEvent | null): string {
+  return [
+    `A runtime error is happening on the Temps preview for branch \`${status.branch}\`` +
+      (status.url ? ` (${status.url})` : "") + ". Please find the cause and fix it.",
+    "",
+    formatErrorDetails(group, event, status.latest?.commit_hash),
+  ].join("\n");
+}
+
+/** A task for a new agent: fix several errors, one commit per root cause, and check with Temps tools. */
+export function formatFixTask(status: BranchStatus, details: string[]): string {
+  return [
+    `These ${details.length === 1 ? "error is" : `${details.length} errors are`} happening on ${status.project.name}` +
+      ` (branch \`${status.branch}\`${status.url ? `, ${status.url}` : ""}), as reported by Temps.`,
+    "",
+    "Fix them:",
+    "1. Find the root cause of each in this repository. Several may share one cause; say so.",
+    "2. Fix the cause, not the symptom. Add or update a test when the code has tests.",
+    "3. Commit each fix separately with a message that names the error.",
+    "4. If an error comes from outside this code (a browser extension, a third-party script, bots), do not change code for it; explain why instead.",
+    "5. Use the temps_* tools to read more (temps_error_details, temps_traces, temps_status) when you need it.",
+    "",
+    "Finish with a short list: each error, its cause, and what you changed or why you changed nothing.",
+    "",
+    ...details.flatMap((d, i) => [`## Error ${i + 1}`, "", d, ""]),
+  ].join("\n");
 }
 
 export function formatBuildFailureForAgent(status: BranchStatus, job: DeploymentJob, log: string): string {

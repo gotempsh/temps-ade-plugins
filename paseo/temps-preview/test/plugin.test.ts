@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { createHandlers } from '../server/handlers'
-import { errorItem, instancesView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
+import { createHandlers, type AgentLauncher } from '../server/handlers'
+import { tempsAgentTools } from '../server/agent-tools'
+import { errorItem, fixErrorsRpc, instancesView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
 const root = join(import.meta.dir, '..')
@@ -187,5 +188,130 @@ describe('Paseo layout rules', () => {
     for (const f of readdirSync(src)) {
       expect(readFileSync(join(root, 'server/temps-client', f), 'utf8')).toBe(readFileSync(join(src, f), 'utf8'))
     }
+  })
+})
+
+const errorRoutes = {
+  ...routes,
+  'GET /projects/7/error-groups': () => ({
+    data: [{ id: 5, project_id: 7, title: 'TypeError: boom', error_type: 'TypeError', status: 'unresolved', total_count: 3, first_seen: 'a', last_seen: 'b' }],
+    pagination: { page: 1, page_size: 50, total_count: 1, total_pages: 1 },
+  }),
+  'GET /projects/7/error-groups/5/events': () => ({
+    data: [{ id: 1, error_group_id: 5, timestamp: 't', created_at: 't', data: { stack: 'at checkout (cart.ts:12)' } }],
+    pagination: { page: 1, page_size: 1, total_count: 1, total_pages: 1 },
+  }),
+}
+
+function launcher(providers = [{ provider: 'claude', available: true }]) {
+  const calls: { kind: string; options: Record<string, any> }[] = []
+  const paseo: AgentLauncher = {
+    providers: { listAvailable: async () => ({ providers }) },
+    agents: { create: async (options) => (calls.push({ kind: 'agent', options }), { id: 'ag1' }) },
+    workspaces: { create: async (options) => (calls.push({ kind: 'workspace', options }), { id: 'ws1' }) },
+  }
+  return { paseo, calls }
+}
+
+describe('fix with agent', () => {
+  test('starts an agent in a new worktree branched off the checkout', async () => {
+    const { h } = handlers(ok, errorRoutes)
+    const { paseo, calls } = launcher()
+    const out = await h.fixErrors({ ...ws, groupIds: [5], provider: 'codex/gpt-5', worktree: true }, paseo)
+    expect(fixErrorsRpc.output.parse(out)).toEqual(out)
+    expect(out.workspaceId).toBe('ws1')
+    const { options } = calls[0]!
+    expect(calls[0]!.kind).toBe('workspace')
+    expect(options.source).toMatchObject({ kind: 'worktree', cwd: '/repo', action: 'branch-off', baseBranch: 'feat/login' })
+    expect(options.source.branchName).toMatch(/^temps-fix\/typeerror-boom-/)
+    expect(options.agent.config).toEqual({ provider: 'codex/gpt-5' })
+    expect(options.agent.prompt).toContain('TypeError: boom')
+    expect(options.agent.prompt).toContain('at checkout (cart.ts:12)')
+    expect(options.agent.labels).toEqual({ 'temps.project': 'shop', 'temps.errors': '5' })
+  })
+
+  test('works in this checkout with the first available provider when none is given', async () => {
+    const { h } = handlers(ok, errorRoutes)
+    const { paseo, calls } = launcher([{ provider: 'opencode', available: false }, { provider: 'claude', available: true }])
+    const out = await h.fixErrors({ ...ws, groupIds: [5], provider: null, worktree: false }, paseo)
+    expect(out.workspaceId).toBeNull()
+    expect(calls[0]).toMatchObject({ kind: 'agent', options: { cwd: '/repo', config: { provider: 'claude' } } })
+  })
+
+  test('says so when no provider is available', async () => {
+    const { h } = handlers(ok, errorRoutes)
+    const err = await h.fixErrors({ ...ws, groupIds: [5], provider: null, worktree: false }, launcher([]).paseo).then(() => null, (e: Error) => e)
+    expect(err?.message).toContain('No agent provider')
+  })
+})
+
+describe('agent tools', () => {
+  const run = async (h: ReturnType<typeof handlers>['h'], name: string, input: unknown = {}) => {
+    const tools = tempsAgentTools({ service: h.service, gitBranch: async () => 'feat/login' })
+    const t = tools.find((x) => x.name === name)!
+    return (t as any).execute(input, { agent: { cwd: '/repo' } })
+  }
+
+  test('every tool has a valid name and a description', () => {
+    const tools = tempsAgentTools({ service: handlers(ok).h.service, gitBranch: async () => null })
+    expect(tools.map((t) => t.name)).toEqual([
+      'temps_status', 'temps_errors', 'temps_error_details', 'temps_build_failure',
+      'temps_analytics', 'temps_performance', 'temps_traces', 'temps_trace',
+    ])
+    for (const t of tools) expect(t.name).toMatch(/^[a-z][a-z0-9_]*$/)
+  })
+
+  test('errors come from the project linked to the agent checkout', async () => {
+    const { h } = handlers(ok, errorRoutes)
+    const out = await run(h, 'temps_errors')
+    expect(out.isError).toBeUndefined()
+    expect(out.text).toContain('TypeError: boom')
+  })
+
+  test('traces pass the filters to Temps', async () => {
+    const { h, api } = handlers(ok, { ...routes, 'GET /otel/trace-summaries': () => ({ data: [{ trace_id: 'abc' }], total: 1 }) })
+    const out = await run(h, 'temps_traces', { hours: 2, status: 'error', sort_by: 'duration', limit: 5 })
+    expect(out.isError).toBeUndefined()
+    const url = new URL(api.calls.find((c) => c.url.includes('trace-summaries'))!.url)
+    expect(url.searchParams.get('project_id')).toBe('7')
+    expect(url.searchParams.get('status')).toBe('error')
+    expect(url.searchParams.get('sort_by')).toBe('duration')
+    expect(url.searchParams.get('limit')).toBe('5')
+  })
+
+  test('a checkout off any branch is a readable tool error', async () => {
+    const { h } = handlers(ok, routes)
+    const tools = tempsAgentTools({ service: h.service, gitBranch: async () => null })
+    const out = await (tools[0] as any).execute({}, { agent: { cwd: '/tmp/x' } })
+    expect(out).toMatchObject({ isError: true })
+    expect(out.text).toContain('not on a git branch')
+  })
+})
+
+describe('domains', () => {
+  test('custom domains of the environment come first, active before pending, then Temps domains', async () => {
+    const { h } = handlers(ok, {
+      ...routes,
+      'GET /projects/7/custom-domains': () => ({
+        domains: [
+          { id: 1, domain: 'www.shop.com', status: 'pending', redirect_to: null, branch: null, environment: { id: 2, name: 'p', slug: 'p' } },
+          { id: 2, domain: 'shop.com', status: 'active', redirect_to: null, branch: null, environment: { id: 2, name: 'p', slug: 'p' } },
+          { id: 3, domain: 'prod.shop.com', status: 'active', redirect_to: null, branch: null, environment: { id: 1, name: 'x', slug: 'x' } },
+        ],
+        total: 3,
+      }),
+      'GET /projects/7/environments/2/domains': () => [
+        { id: 9, environment_id: 2, domain: 'feat-login.shop.example.com', url: 'https://feat-login.shop.example.com' },
+        { id: 10, environment_id: 2, domain: 'alt.shop.example.com', url: 'https://alt.shop.example.com' },
+      ],
+    })
+    const out = await h.status(ws)
+    expect(statusView.parse(out)).toEqual(out)
+    expect(out.domains.map((d) => [d.url, d.custom, d.status])).toEqual([
+      ['https://shop.com', true, 'active'],
+      ['https://www.shop.com', true, 'pending'],
+      ['https://feat-login.shop.example.com', false, null],
+      ['https://alt.shop.example.com', false, null],
+    ])
   })
 })

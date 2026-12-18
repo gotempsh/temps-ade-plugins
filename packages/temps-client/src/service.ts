@@ -2,11 +2,11 @@
 // InstanceStore (its Temps instances, their tokens, and per-repository choices) and the
 // workspace's branch and checkout path.
 import { TempsApiError, TempsClient, phaseOf } from './client'
-import { errorHeading, formatBuildFailureForAgent, formatErrorForAgent, phaseLabel, summarize } from './format'
+import { errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, phaseLabel, summarize } from './format'
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus, Project } from './types'
-import type { TempsErrorItem, TempsInstancesView, TempsProjectItem, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
+import type { TempsDomain, TempsErrorItem, TempsInstancesView, TempsProjectItem, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -219,6 +219,11 @@ export class TempsService {
 
   // ---- instances ------------------------------------------------------------
 
+  /** True once at least one Temps instance is connected. */
+  async hasInstances(): Promise<boolean> {
+    return (await this.deps.store.list()).length > 0
+  }
+
   /** Instances (without tokens) and what this workspace's repository uses, for a setup form. */
   async instances(ctx: ServiceContext | null): Promise<TempsInstancesView> {
     const list = await this.deps.store.list()
@@ -339,6 +344,7 @@ export class TempsService {
       environmentName: null,
       url: null,
       dashboardUrl: null,
+      domains: [],
       hasEnvironment: false,
       previewsEnabled: null,
       previewSettingsUrl: null,
@@ -367,6 +373,7 @@ export class TempsService {
       environmentName: s.environment?.name ?? null,
       url: s.url,
       dashboardUrl: s.dashboardUrl,
+      domains: await this.domains(r.client, s),
       hasEnvironment: s.environment !== null,
       previewsEnabled: s.project.enable_preview_environments ?? null,
       previewSettingsUrl: `${r.client.baseUrl}/projects/${encodeURIComponent(s.project.slug)}/settings/delivery?section=previews`,
@@ -374,6 +381,32 @@ export class TempsService {
       commitMessage: s.latest?.commit_message?.split('\n')[0] ?? null,
       previousDeploymentId: await this.previousReady(r.client, s),
     }
+  }
+
+  /** Custom domains of the environment (active first), then its Temps domains; failures leave a list out. */
+  private async domains(client: TempsClient, s: BranchStatus): Promise<TempsDomain[]> {
+    const env = s.environment
+    if (!env) return []
+    const [custom, own] = await Promise.all([
+      client.listCustomDomains(s.project.id).then((r) => r.domains, () => []),
+      client.listEnvironmentDomains(s.project.id, env.id).catch(() => []),
+    ])
+    const rank = (status: string) => (status === 'active' ? 0 : status === 'pending' ? 1 : 2)
+    const out: TempsDomain[] = []
+    const seen = new Set<string>()
+    const add = (d: TempsDomain) => {
+      const host = d.url.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase()
+      if (!host || seen.has(host)) return
+      seen.add(host)
+      out.push(d)
+    }
+    custom
+      .filter((d) => d.environment?.id === env.id)
+      .sort((a, b) => rank(a.status) - rank(b.status) || a.domain.localeCompare(b.domain))
+      .forEach((d) => add({ url: `https://${d.domain}`, custom: true, status: d.status, redirectTo: d.redirect_to ?? null }))
+    if (env.main_url) add({ url: env.main_url, custom: false, status: null, redirectTo: null })
+    own.forEach((d) => add({ url: d.url, custom: false, status: null, redirectTo: null }))
+    return out
   }
 
   private async previousReady(client: TempsClient, s: BranchStatus): Promise<number | null> {
@@ -428,6 +461,83 @@ export class TempsService {
     const s = await this.branchStatus(r)
     const groups = await this.wrap(r, () => r.client.getBranchErrors(s, 15))
     return groups.map((g) => ({ id: g.id, title: errorHeading(g), errorType: g.error_type, count: g.total_count, lastSeen: g.last_seen }))
+  }
+
+  /** A task for a new agent to fix the given open errors, with their stack traces. */
+  async fixTask(ctx: ServiceContext | null, groupIds: number[]): Promise<{ prompt: string; title: string; project: string }> {
+    if (groupIds.length === 0) throw new UserError('Choose at least one error.')
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    const open = await this.wrap(r, () => r.client.getBranchErrors(s, 100))
+    const groups = groupIds.map((id) => open.find((g) => g.id === id)).filter((g): g is NonNullable<typeof g> => !!g)
+    if (groups.length === 0) throw new UserError('Those errors are no longer open on this branch.')
+    const details = await Promise.all(
+      groups.map(async (g) => {
+        const events = await r.client.listErrorEvents(s.project.id, g.id, 1).catch(() => null)
+        return formatErrorDetails(g, events?.data[0] ?? null, s.latest?.commit_hash)
+      }),
+    )
+    const first = errorHeading(groups[0]!).slice(0, 60)
+    return {
+      prompt: formatFixTask(s, details),
+      title: groups.length === 1 ? `Fix: ${first}` : `Fix ${groups.length} Temps errors`,
+      project: s.project.slug,
+    }
+  }
+
+  // ---- insights for agents ---------------------------------------------------
+
+  private window(days: number, environmentId?: number) {
+    const end = new Date(this.now())
+    const start = new Date(end.getTime() - Math.min(Math.max(days, 1 / 24), 90) * 86_400_000)
+    return { start: start.toISOString(), end: end.toISOString(), environmentId }
+  }
+
+  /** Visitors, page views, top pages and events over the last `days` days (project-wide unless `branchOnly`). */
+  async analytics(ctx: ServiceContext | null, opts: { days?: number; branchOnly?: boolean } = {}) {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    const w = this.window(opts.days ?? 7, opts.branchOnly ? s.environment?.id : undefined)
+    const [stats, pages, events] = await Promise.all([
+      this.wrap(r, () => r.client.generalStats(s.project.id, w)),
+      r.client.pagePaths(s.project.id, w, 10).catch(() => null),
+      r.client.analyticsEvents(s.project.id, w, 10).catch(() => null),
+    ])
+    return { project: s.project.slug, window: w, stats, topPages: pages?.page_paths ?? [], topEvents: events ?? [] }
+  }
+
+  /** Core Web Vitals overall and per page, worst LCP first. */
+  async performance(ctx: ServiceContext | null, opts: { days?: number; branchOnly?: boolean } = {}) {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    const w = this.window(opts.days ?? 7, opts.branchOnly ? s.environment?.id : undefined)
+    const [overall, pages] = await Promise.all([
+      this.wrap(r, () => r.client.performanceMetrics(s.project.id, w)),
+      r.client.pageMetrics(s.project.id, w).catch(() => null),
+    ])
+    const byLcp = [...(pages?.groups ?? [])].sort((a, b) => Number(b.lcp ?? 0) - Number(a.lcp ?? 0)).slice(0, 15)
+    return { project: s.project.slug, window: w, overall, pages: byLcp }
+  }
+
+  /** Recent traces: failing ones, slow ones, or the latest. */
+  async traces(
+    ctx: ServiceContext | null,
+    opts: { hours?: number; status?: 'ok' | 'error'; minDurationMs?: number; sortBy?: 'start_time' | 'duration'; limit?: number; branchOnly?: boolean } = {},
+  ) {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    const w = this.window((opts.hours ?? 24) / 24, opts.branchOnly ? s.environment?.id : undefined)
+    const res = await this.wrap(r, () =>
+      r.client.traceSummaries(s.project.id, { ...w, status: opts.status, minDurationMs: opts.minDurationMs, sortBy: opts.sortBy, limit: Math.min(opts.limit ?? 20, 100) }),
+    )
+    return { project: s.project.slug, window: w, traces: res.data, total: res.total ?? null }
+  }
+
+  /** Every span of one trace. */
+  async trace(ctx: ServiceContext | null, traceId: string) {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    return this.wrap(r, () => r.client.trace(s.project.id, traceId))
   }
 
   /** Markdown for an agent describing one open error, with its latest stack trace. */

@@ -1,5 +1,6 @@
 // Runs in a daemon subprocess. Owns the Temps token and every network call.
 import type { PluginServerContribution } from '@getpaseo/plugin/server'
+import { TEMPS_TOOLS_PROMPT, tempsAgentTools } from './server/agent-tools'
 import {
   bindRpc,
   buildFailureMessageRpc,
@@ -14,11 +15,12 @@ import {
   revokeInstanceRpc,
   errorMessageRpc,
   errorsRpc,
+  fixErrorsRpc,
   rollbackRpc,
   statusRpc,
   tempsSettings,
 } from './shared/contracts'
-import { createHandlers } from './server/handlers'
+import { createHandlers, gitBranch, type AgentLauncher } from './server/handlers'
 
 const contribute: PluginServerContribution = (server) => {
   const settings = server.registerSettings(tempsSettings)
@@ -44,8 +46,23 @@ const contribute: PluginServerContribution = (server) => {
   server.handle(rollbackRpc, (input) => h.rollback(input))
   server.handle(errorMessageRpc, (input) => h.errorMessage(input))
   server.handle(buildFailureMessageRpc, (input) => h.buildFailureMessage(input))
+  server.handle(fixErrorsRpc, (input, { paseo }) => h.fixErrors(input, paseo as unknown as AgentLauncher))
 
-  return () => {}
+  // Every interactive agent gets the Temps tools, scoped to its own checkout.
+  const tools = tempsAgentTools({ service: h.service, gitBranch })
+  const removeHook = server.addHook('agent.open.before', async ({ request }) => {
+    if (request.purpose !== 'interactive' || !request.capabilities.tools) return
+    if (!(await h.service.hasInstances())) return
+    return {
+      ...request,
+      tools: [...request.tools, ...tools],
+      appendSystemPrompt: request.capabilities.appendSystemPrompt
+        ? [...(request.appendSystemPrompt ?? []), TEMPS_TOOLS_PROMPT]
+        : request.appendSystemPrompt,
+    }
+  })
+
+  return () => removeHook()
 }
 
 export default contribute

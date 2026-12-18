@@ -26,8 +26,11 @@ test('ready preview: status, URL, actions and errors', async () => {
     }),
   })
   assert.ok(view.find({ text: 'Ready' }), 'phase badge')
-  assert.ok(view.find({ text: 'https://feat-login.shop.test' }), 'preview link')
+  assert.ok(view.find({ text: 'feat-login.shop.test' }), 'preview link')
   assert.ok(view.find({ text: /shop · feat-login · abcdef1/ }))
+  const hrefs = view.findAll({ type: 'Link' }).map((l) => String(l.props.href))
+  assert.deepEqual(hrefs.slice(0, 3), ['https://shop.acme.com', 'https://www.shop.acme.com', 'https://feat-login.shop.test'], 'custom domains first')
+  assert.ok(view.find({ text: /custom · pending/ }), 'pending custom domain is marked')
 
   await view.press({ role: 'button', text: 'Deploy' })
   assert.ok(view.find({ text: 'Pipeline triggered' }), 'shows the result')

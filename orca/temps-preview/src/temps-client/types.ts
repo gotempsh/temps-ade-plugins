@@ -19,6 +19,35 @@ export interface Project {
   last_deployment?: number | null;
 }
 
+export interface CustomDomain {
+  id: number;
+  domain: string;
+  /** "active", "pending", "failed", ... */
+  status: string;
+  redirect_to?: string | null;
+  branch?: string | null;
+  environment?: { id: number; name: string; slug: string } | null;
+}
+
+export interface EnvironmentDomain {
+  id: number;
+  environment_id: number;
+  domain: string;
+  url: string;
+}
+
+export interface TraceSummary {
+  trace_id: string;
+  root_span_name: string;
+  service_name: string;
+  duration_ms: number;
+  error_count: number;
+  span_count: number;
+  start_time: string;
+  status_code?: string | null;
+  deployment_environment?: string | null;
+}
+
 export interface Environment {
   id: number;
   project_id: number;

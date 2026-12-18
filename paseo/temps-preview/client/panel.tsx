@@ -1,6 +1,6 @@
 // Workspace panel: deploy status for the workspace's branch, actions, and open errors.
 // Sending to an agent puts the text in that agent's composer; the person reviews and sends it.
-import { openExternalUrl, useAgents, useComposers, useRpc, useWorkspace, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client'
+import { openExternalUrl, useAgent, useAgents, useComposers, useRpc, useWorkspace, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client'
 import { useToast } from '@getpaseo/plugin/client/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -10,6 +10,7 @@ import {
   deployRpc,
   errorMessageRpc,
   errorsRpc,
+  fixErrorsRpc,
   instancesRpc,
   rollbackRpc,
   statusRpc,
@@ -42,6 +43,9 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
   // The agent to hand things to: the first foreground agent in this workspace.
   const agents = useAgents({ where: (a) => a.workspaceId === workspaceId && !a.background && a.status !== 'closed' })
   const agentId = agents[0]?.id ?? null
+  // A new fixing agent uses the provider and model of the workspace's most recently active agent.
+  const latest = useAgents({ where: (a) => a.workspaceId === workspaceId && !a.background, orderBy: ['lastActivityAt', 'desc'] })[0]
+  const provider = useAgent(latest ?? '', (a) => (a.model ? `${a.provider}/${a.model}` : a.provider)) ?? null
   const composers = useComposers(agentId ? { agentId } : { focused: true })
   const composer = agentId ? composers[0] ?? null : null
 
@@ -55,6 +59,9 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
   const rollback = useRpc(rollbackRpc)
   const errorMessage = useRpc(errorMessageRpc)
   const buildFailureMessage = useRpc(buildFailureMessageRpc)
+  const fixErrors = useRpc(fixErrorsRpc)
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set())
+  const [inWorktree, setInWorktree] = useState(true)
 
   const [view, setView] = useState<StatusView | null>(null)
   const [errors, setErrors] = useState<ErrorItem[]>([])
@@ -68,7 +75,10 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
       const [v, list] = await Promise.all([status(input), listInstances(input)])
       setView(v)
       setInstances(list)
-      setErrors(v.configured && !v.problem ? (await listErrors(input)).errors : [])
+      const open = v.configured && !v.problem ? (await listErrors(input)).errors : []
+      setErrors(open)
+      // Keep only selections that are still open.
+      setSelected((s) => new Set([...s].filter((id) => open.some((e) => e.id === id))))
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -95,6 +105,24 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
       setBusy(null)
       void refresh()
     }
+  }
+
+  function toggle(id: number) {
+    setSelected((s) => {
+      const next = new Set(s)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  async function fixSelected() {
+    const groupIds = errors.filter((e) => selected.has(e.id)).map((e) => e.id)
+    await act('fix', async () => {
+      const r = await fixErrors({ ...input, groupIds, provider, worktree: inWorktree })
+      setSelected(new Set())
+      return r
+    })
   }
 
   async function sendToAgent(name: string, getText: () => Promise<{ text: string }>) {
@@ -192,7 +220,22 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
             </Text>
           )}
 
-          {view.url ? (
+          {view.domains.length > 0 ? (
+            <View style={styles.domains}>
+              {view.domains.map((d) => (
+                <Pressable key={d.url} accessibilityRole="link" onPress={() => void openExternalUrl(d.url)} style={styles.domainRow}>
+                  <Text style={{ color: d.status && d.status !== 'active' ? c.foregroundMuted : c.accent }} numberOfLines={1}>
+                    {d.url.replace(/^https?:\/\//, '')}
+                  </Text>
+                  <Text style={[muted, styles.small]} numberOfLines={1}>
+                    {[d.custom ? 'custom' : 'temps', d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : view.url ? (
             <Pressable accessibilityRole="link" onPress={() => void openExternalUrl(view.url!)}>
               <Text style={{ color: c.accent }}>{view.url}</Text>
             </Pressable>
@@ -235,23 +278,58 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
           ) : null}
 
           <View style={[styles.sep, { backgroundColor: c.border }]} />
-          <Text style={t(styles.subheading)}>Errors</Text>
+          <View style={styles.row}>
+            <Text style={t(styles.subheading)}>Errors</Text>
+            {errors.length > 0 ? (
+              <Btn
+                theme={theme}
+                label={selected.size === errors.length ? 'Clear selection' : 'Select all'}
+                onPress={() => setSelected(selected.size === errors.length ? new Set() : new Set(errors.map((e) => e.id)))}
+                subtle
+              />
+            ) : null}
+          </View>
           {view.environmentName && errors.length === 0 ? <Text style={muted}>No open errors on this preview.</Text> : null}
-          {errors.map((e) => (
-            <Pressable
-              key={e.id}
-              disabled={!!busy || !composer}
-              onPress={() => sendToAgent(`error-${e.id}`, () => errorMessage({ ...input, groupId: e.id }))}
-              style={({ pressed }) => [styles.errorRow, { borderColor: c.border, backgroundColor: pressed ? c.surface2 : c.surface1 }]}
-            >
-              <Text style={t()} numberOfLines={2}>
-                {e.title}
+
+          {selected.size > 0 ? (
+            <View style={[styles.card, { borderColor: c.accent, backgroundColor: c.surface1 }]}>
+              <Text style={t()}>
+                {selected.size === 1 ? '1 error selected' : `${selected.size} errors selected`}
               </Text>
+              <Check theme={theme} checked={inWorktree} onPress={() => setInWorktree(!inWorktree)} label="Work in a new worktree (keeps this checkout untouched)" />
+              <View style={[styles.row, styles.wrap]}>
+                <Btn
+                  theme={theme}
+                  label={busy === 'fix' ? 'Starting…' : 'Fix with agent'}
+                  disabled={!!busy}
+                  onPress={() => void fixSelected()}
+                  primary
+                />
+                <Btn theme={theme} label="Cancel" onPress={() => setSelected(new Set())} subtle />
+              </View>
               <Text style={[muted, styles.small]}>
-                {e.count}× · last {new Date(e.lastSeen).toLocaleString()}
-                {composer ? ' · tap to send to agent' : ''}
+                {`A new ${provider ? provider.split('/')[0] : 'Paseo'} agent gets each error's stack trace and the Temps tools, and fixes them one commit per cause.`}
               </Text>
-            </Pressable>
+            </View>
+          ) : null}
+
+          {errors.map((e) => (
+            <View key={e.id} style={[styles.errorRow, { borderColor: selected.has(e.id) ? c.accent : c.border, backgroundColor: c.surface1 }]}>
+              <Check theme={theme} checked={selected.has(e.id)} onPress={() => toggle(e.id)} label={`Select ${e.title}`} hideLabel />
+              <Pressable
+                style={styles.errorBody}
+                disabled={!!busy}
+                onPress={() => (composer && selected.size === 0 ? sendToAgent(`error-${e.id}`, () => errorMessage({ ...input, groupId: e.id })) : toggle(e.id))}
+              >
+                <Text style={t()} numberOfLines={2}>
+                  {e.title}
+                </Text>
+                <Text style={[muted, styles.small]}>
+                  {e.count}× · last {new Date(e.lastSeen).toLocaleString()}
+                  {composer && selected.size === 0 ? ' · tap to send to agent' : ''}
+                </Text>
+              </Pressable>
+            </View>
           ))}
           {!composer ? <Text style={[muted, styles.small]}>Start an agent in this workspace to send it build failures and errors.</Text> : null}
         </>
@@ -262,6 +340,25 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
 
 function sameWorkspace(a: { branch: string | null; directory: string } | null, b: { branch: string | null; directory: string } | null): boolean {
   return a?.branch === b?.branch && a?.directory === b?.directory
+}
+
+function Check(p: { theme: Theme; checked: boolean; onPress(): void; label: string; hideLabel?: boolean }) {
+  const c = p.theme.colors
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: p.checked }}
+      accessibilityLabel={p.label}
+      onPress={p.onPress}
+      hitSlop={8}
+      style={styles.checkRow}
+    >
+      <View style={[styles.box, { borderColor: p.checked ? c.accent : c.border, backgroundColor: p.checked ? c.accent : 'transparent' }]}>
+        {p.checked ? <Text style={{ color: c.accentForeground, fontSize: 11, lineHeight: 13 }}>✓</Text> : null}
+      </View>
+      {p.hideLabel ? null : <Text style={{ color: c.foreground, flexShrink: 1 }}>{p.label}</Text>}
+    </Pressable>
+  )
 }
 
 function Btn(p: { theme: Theme; label: string; onPress(): void; disabled?: boolean; primary?: boolean; danger?: boolean; subtle?: boolean }) {
@@ -293,5 +390,10 @@ const styles = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
   btn: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6, alignSelf: 'flex-start' },
   sep: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
-  errorRow: { borderWidth: 1, borderRadius: 6, padding: 10, gap: 2 },
+  errorRow: { borderWidth: 1, borderRadius: 6, padding: 10, gap: 10, flexDirection: 'row', alignItems: 'flex-start' },
+  errorBody: { flex: 1, gap: 2 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 2 },
+  box: { width: 16, height: 16, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  domains: { gap: 4 },
+  domainRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
 })

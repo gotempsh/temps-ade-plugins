@@ -77,6 +77,25 @@ export function gitRemote(path: string): Promise<string | null> {
   })
 }
 
+export function gitBranch(path: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', path, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { timeout: 3000 }, (err, stdout) =>
+      resolve(err ? null : stdout.trim() || null),
+    )
+  })
+}
+
+/** What "Fix with agent" needs from Paseo; the real one is the plugin's `paseo` client. */
+export interface AgentLauncher {
+  providers: { listAvailable(): Promise<{ providers: { provider: string; available: boolean }[] }> }
+  agents: { create(options: Record<string, unknown>): Promise<{ id: string }> }
+  workspaces: { create(options: Record<string, unknown>): Promise<{ id: string }> }
+}
+
+function slugify(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'errors'
+}
+
 function toContext(input: WorkspaceInput): ServiceContext | null {
   return input.branch ? { branch: input.branch, path: input.directory } : null
 }
@@ -102,6 +121,37 @@ export function createHandlers(deps: HandlerDeps) {
   const logins = new LoginSessions(store, { clientName: `Paseo on ${hostname() || 'this computer'}`, fetch: deps.fetch, now: deps.now })
 
   return {
+    service,
+    /** Starts an agent (in a new worktree, or in this checkout) with a task to fix the chosen errors. */
+    fixErrors: (i: WorkspaceInput & { groupIds: number[]; provider: string | null; worktree: boolean }, paseo: AgentLauncher) =>
+      readable(async () => {
+        const ctx = toContext(i)
+        if (!ctx || !i.directory) throw new UserError('Open a workspace on a git branch first.')
+        const task = await service.fixTask(ctx, i.groupIds)
+        let provider = i.provider
+        if (!provider) {
+          const { providers } = await paseo.providers.listAvailable()
+          provider = providers.find((p) => p.available)?.provider ?? null
+        }
+        if (!provider) throw new UserError('No agent provider is available in Paseo. Set one up, then try again.')
+        const agent = {
+          config: { provider },
+          prompt: task.prompt,
+          title: task.title,
+          labels: { 'temps.project': task.project, 'temps.errors': i.groupIds.join(',') },
+          metadata: { 'temps.fix': { project: task.project, errors: i.groupIds, branch: ctx.branch } },
+        }
+        if (i.worktree) {
+          const branchName = `temps-fix/${slugify(task.title.replace(/^Fix:?\s*/, ''))}-${Date.now().toString(36).slice(-4)}`
+          const ws = await paseo.workspaces.create({
+            source: { kind: 'worktree', cwd: i.directory, action: 'branch-off', baseBranch: ctx.branch, branchName },
+            agent,
+          })
+          return { message: `Started an agent on ${branchName} to fix ${i.groupIds.length === 1 ? 'the error' : `${i.groupIds.length} errors`}.`, workspaceId: ws.id }
+        }
+        await paseo.agents.create({ ...agent, cwd: i.directory })
+        return { message: `Started an agent here to fix ${i.groupIds.length === 1 ? 'the error' : `${i.groupIds.length} errors`}.`, workspaceId: null }
+      }),
     instances: (i: WorkspaceInput) => readable(() => service.instances(toContext(i))),
     checkInstance: (i: { serverUrl: string; token: string; name: string | null }) =>
       readable(async () => {
