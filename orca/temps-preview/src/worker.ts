@@ -95,7 +95,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { message: 'Instance removed.' }
     }),
   )
-  orca.panels.handle('temps.projects', ({ instanceId }) => guard(orca, () => core.projects(instanceId)))
+  orca.panels.handle('temps.projects', ({ instanceId, page, search }) => guard(orca, () => core.projects(instanceId, { page, search })))
   orca.panels.handle('temps.bind', (input) =>
     guard(orca, async () => {
       const message = await core.bind(input)

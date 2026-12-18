@@ -2,7 +2,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
-import { noInstances, notConnected, oneInstance, projectsOnA, ready, twoInstances } from './test-fixtures'
+import { allProjectsOnA, noInstances, notConnected, oneInstance, projectPages, ready, twoInstances } from './test-fixtures'
 const errors = [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }]
 
 function clean(view: { errors: readonly unknown[]; warnings: readonly string[]; refusals: readonly unknown[] }) {
@@ -94,7 +94,7 @@ test('a pasted token adds the instance', async () => {
   await view.unmount()
 })
 
-test('several instances and no match: the person picks the instance and project', async () => {
+test('several instances and no match: the person picks the instance, then a project card', async () => {
   let bound: unknown = null
   const view = await mount(panel, {
     host: mockHost({
@@ -102,38 +102,50 @@ test('several instances and no match: the person picks the instance and project'
         'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose the Temps instance and project for this repository.' }),
         'temps.instances': (): TempsInstancesView => ({ ...twoInstances, activeInstanceId: bound ? 'b' : null }),
         'temps.errors': { errors: [] },
-        'temps.projects': ({ instanceId }: { instanceId: string }) =>
-          instanceId === 'b' ? { instanceId: 'b', projects: [{ slug: 'shop', name: 'Shop' }], complete: true } : projectsOnA,
+        'temps.projects': (input) =>
+          input.instanceId === 'b' ? projectPages([allProjectsOnA[0]!], 'b')(input) : projectPages()(input),
         'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on Staging.' }),
       },
     }),
   })
   assert.ok(view.summary().includes('Callout accent "Which project is this?"'))
+  assert.ok(view.find({ text: 'Blog' }), 'instance a lists its projects first')
   await view.select({ label: 'Temps instance' }, 'b')
-  await view.press({ role: 'button', text: 'Use for this repository' })
-  assert.deepEqual(bound, { instanceId: 'b', projectSlug: 'shop' }, 'the project guessed from the git remote is preselected')
+  assert.ok(!view.find({ text: 'Blog' }), 'switching instance shows that instance’s projects')
+  assert.ok(view.find({ text: 'Git remote' }), 'the project named by the git remote is marked')
+  await view.press({ role: 'button', text: 'Use' })
+  assert.deepEqual(bound, { instanceId: 'b', projectSlug: 'shop' })
   assert.ok(view.find({ text: 'This repository now uses Shop on Staging.' }))
   clean(view)
   await view.unmount()
 })
 
-test('no git checkout found: the project picker still shows, listing the instance projects', async () => {
+test('project cards: logos, last deploy, pages and search', async () => {
+  const asked: unknown[] = []
   let bound: unknown = null
+  const pages = projectPages()
   const view = await mount(panel, {
     host: mockHost({
       requests: {
-        'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Could not tell which project on temps.test this repository deploys to. Choose it.' }),
+        'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose it.' }),
         'temps.instances': (): TempsInstancesView => ({ ...oneInstance, repo: 'workspace:ws1', checkout: null, remote: null, detectedSlug: null }),
         'temps.errors': { errors: [] },
-        'temps.projects': projectsOnA,
-        'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on temps.test.' }),
+        'temps.projects': (input) => (asked.push(input), pages(input)),
+        'temps.bind': (input) => ((bound = input), { message: 'ok' }),
       },
     }),
   })
-  assert.ok(view.find({ text: 'Use for this repository' }), 'the form is there without a checkout')
-  await view.select({ label: 'Project' }, 'shop')
-  await view.press({ role: 'button', text: 'Use for this repository' })
-  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop' })
+  assert.ok(view.find({ text: 'Page 1 of 2 · 12 projects' }))
+  assert.equal(view.find({ type: 'Image' })?.props.src, 'assets/presets/nextjs.png', 'framework logo shown')
+  assert.ok(view.find({ text: 'Never deployed' }))
+  await view.press({ role: 'button', text: 'Next' })
+  assert.ok(view.find({ text: 'Page 2 of 2 · 12 projects' }))
+  assert.ok(view.find({ text: 'Mail' }), 'second page')
+  await view.type({ label: 'Search projects' }, 'bill')
+  await new Promise((r) => setTimeout(r, 400))
+  assert.deepEqual(asked.at(-1), { instanceId: 'a', page: 1, search: 'bill' }, 'search goes to Temps, from page 1')
+  await view.press({ role: 'button', text: 'Use' })
+  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'billing' }, 'the only match is the one used')
   clean(view)
   await view.unmount()
 })
@@ -147,15 +159,15 @@ test('projects cannot be listed: the slug can still be typed', async () => {
         'temps.instances': { ...oneInstance, detectedSlug: null },
         'temps.errors': { errors: [] },
         'temps.projects': () => {
-          throw new Error('This API token cannot access that project on temps.test.')
+          throw new Error('temps.test rejected the API token. Sign in again.')
         },
         'temps.bind': (input) => ((bound = input), { message: 'ok' }),
       },
     }),
   })
-  assert.ok(view.find({ text: 'Could not list projects: This API token cannot access that project on temps.test.' }))
+  assert.ok(view.find({ text: 'temps.test rejected the API token. Sign in again.' }))
   await view.type({ label: 'Project slug' }, 'shop')
-  await view.press({ role: 'button', text: 'Use for this repository' })
+  await view.press({ role: 'button', text: 'Use this slug' })
   assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop' })
   clean(view)
   await view.unmount()

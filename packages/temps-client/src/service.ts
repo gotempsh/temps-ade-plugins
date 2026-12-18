@@ -6,7 +6,7 @@ import { errorHeading, formatBuildFailureForAgent, formatErrorForAgent, phaseLab
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus } from './types'
-import type { TempsErrorItem, TempsInstancesView, TempsProjectList, TempsSetupNeed, TempsStatusView } from './view'
+import type { TempsErrorItem, TempsInstancesView, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -180,27 +180,34 @@ export class TempsService {
     return upsertInstance(this.deps.store, { serverUrl: client.baseUrl, token, name: input.name })
   }
 
-  /** Projects on one instance, for a picker. Capped at 500; more than that and the slug is typed. */
-  async projects(instanceId: string): Promise<TempsProjectList> {
+  /** One page of an instance's projects, optionally filtered by Temps' own search. */
+  async projects(instanceId: string, opts: { page?: number; perPage?: number; search?: string } = {}): Promise<TempsProjectPage> {
     const instance = (await this.deps.store.list()).find((i) => i.id === instanceId)
     if (!instance) throw new UserError('That Temps instance was removed.')
     const token = await this.deps.store.getToken(instance.id)
     if (!token) throw new UserError(`Sign in to ${instance.name} again.`)
-    const client = this.client(instance, token)
-    const projects: TempsProjectList['projects'] = []
-    let total = 0
+    const page = Math.max(1, Math.floor(opts.page ?? 1))
+    const perPage = Math.min(100, Math.max(1, Math.floor(opts.perPage ?? 8)))
+    const search = opts.search?.trim() ?? ''
     try {
-      for (let page = 1; page <= 5; page++) {
-        const res = await client.listProjects({ page, perPage: 100 })
-        total = res.total
-        projects.push(...res.projects.map((p) => ({ slug: p.slug, name: p.name })))
-        if (res.projects.length < 100 || projects.length >= total) break
+      const res = await this.client(instance, token).listProjects({ page, perPage, search: search || undefined })
+      return {
+        instanceId,
+        search,
+        page,
+        perPage,
+        total: res.total,
+        projects: res.projects.map((p) => ({
+          slug: p.slug,
+          name: p.name,
+          preset: p.preset ? p.preset.toLowerCase().replace(/[^a-z0-9]/g, '') || null : null,
+          repo: p.repo_owner && p.repo_name ? `${p.repo_owner}/${p.repo_name}` : null,
+          lastDeployedAt: p.last_deployment ?? null,
+        })),
       }
     } catch (e) {
       throw new UserError(describeApiError(e, '', instance.name))
     }
-    projects.sort((a, b) => a.name.localeCompare(b.name))
-    return { instanceId, projects, complete: projects.length >= total }
   }
 
   /** Remove an instance and its token. A key the plugin minted through sign-in is revoked first. */

@@ -49,11 +49,25 @@ export interface TempsInstanceItem {
   signedIn: boolean
 }
 
-/** Projects on one instance, for a picker. `complete` is false when the list was cut short. */
-export interface TempsProjectList {
+/** A project as a picker shows it. */
+export interface TempsProjectItem {
+  slug: string
+  name: string
+  /** Normalized framework preset ("nextjs", "dockerfile"), or null. */
+  preset: string | null
+  /** "owner/repo" when the project deploys from a git repository. */
+  repo: string | null
+  lastDeployedAt: number | null
+}
+
+/** One page of an instance's projects, for a picker. */
+export interface TempsProjectPage {
   instanceId: string
-  projects: { slug: string; name: string }[]
-  complete: boolean
+  search: string
+  page: number
+  perPage: number
+  total: number
+  projects: TempsProjectItem[]
 }
 
 /** What a setup form shows: every instance, and what this workspace's repository uses. */

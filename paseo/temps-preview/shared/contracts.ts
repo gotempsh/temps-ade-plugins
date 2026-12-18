@@ -140,11 +140,16 @@ export const bindRpc = defineRpc({
 /** Projects on one instance, for the picker. */
 export const projectsRpc = defineRpc({
   name: 'temps.projects',
-  input: z.object({ instanceId: z.string() }),
+  input: z.object({ instanceId: z.string(), page: z.number().int().optional(), perPage: z.number().int().optional(), search: z.string().optional() }),
   output: z.object({
     instanceId: z.string(),
-    projects: z.array(z.object({ slug: z.string(), name: z.string() })),
-    complete: z.boolean(),
+    search: z.string(),
+    page: z.number(),
+    perPage: z.number(),
+    total: z.number(),
+    projects: z.array(
+      z.object({ slug: z.string(), name: z.string(), preset: z.string().nullable(), repo: z.string().nullable(), lastDeployedAt: z.number().nullable() }),
+    ),
   }),
 })
 

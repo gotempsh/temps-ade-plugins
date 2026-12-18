@@ -262,6 +262,7 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
   const [saving, setSaving] = useState(false)
   const listProjects = useRpc(projectsRpc)
   const [listed, setListed] = useState<{ instanceId: string; projects: { slug: string; name: string }[]; complete: boolean } | null>(null)
+  // Paseo's settings use a plain select: the first 100 projects, then typing a slug.
   const [listError, setListError] = useState<string | null>(null)
   const [choice, setChoice] = useState('')
 
@@ -269,9 +270,10 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
     if (!instanceId) return
     let live = true
     setListError(null)
-    listProjects({ instanceId }).then(
-      (list) => {
+    listProjects({ instanceId, perPage: 100 }).then(
+      (page) => {
         if (!live) return
+        const list = { instanceId, projects: page.projects, complete: page.projects.length >= page.total }
         setListed(list)
         const guess = view.detectedSlug
         setChoice(list.projects.length === 0 ? OTHER : list.projects.some((p) => p.slug === guess) ? guess! : list.projects[0]!.slug)

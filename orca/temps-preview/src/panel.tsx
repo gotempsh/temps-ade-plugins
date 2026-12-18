@@ -4,6 +4,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Code,
@@ -11,6 +12,7 @@ import {
   EmptyState,
   Heading,
   IconButton,
+  Image,
   Input,
   Link,
   List,
@@ -18,11 +20,13 @@ import {
   on,
   plugin,
   read,
+  RelativeTime,
   Row,
   Select,
   Separator,
   set,
   shell,
+  Skeleton,
   Spinner,
   Stack,
   Text,
@@ -31,7 +35,7 @@ import {
 } from 'orca'
 import type { PanelLoginState } from './core'
 import './protocol'
-import type { TempsErrorItem, TempsInstancesView, TempsPhase, TempsProjectList, TempsStatusView } from './temps-client/view'
+import type { TempsErrorItem, TempsInstancesView, TempsPhase, TempsProjectItem, TempsProjectPage, TempsStatusView } from './temps-client/view'
 
 const REFRESH_MS = 15_000
 const LOGIN_POLL_MS = 2_000
@@ -50,12 +54,10 @@ const urlDraft = atom('')
 const nameDraft = atom('')
 const tokenDraft = atom('')
 const bindInstanceDraft = atom('')
-/** Projects on the instance chosen in the picker; null while loading or when listing failed. */
-const projectList = atom<TempsProjectList | null>(null)
-const projectListError = atom<string | null>(null)
-/** Typed slug instead of the list ('' = use the list). */
-const OTHER = '__other__'
-const bindProjectChoice = atom('')
+/** The page of projects the picker shows; null while the first page loads. */
+const projectPage = atom<TempsProjectPage | null>(null)
+const projectError = atom<string | null>(null)
+const projectSearch = atom('')
 const bindSlugDraft = atom('')
 
 const TONE: Record<TempsPhase, Tone> = {
@@ -70,29 +72,41 @@ function message(e: unknown): string {
   return (e as Error)?.message ?? String(e)
 }
 
-let loadingProjectsFor: string | null = null
-async function loadProjects(instanceId: string, force = false): Promise<void> {
-  if (!instanceId || loadingProjectsFor === instanceId) return
-  if (!force && read(projectList)?.instanceId === instanceId) return
-  loadingProjectsFor = instanceId
-  if (read(projectList)?.instanceId !== instanceId) set(projectList, null)
-  set(projectListError, null)
+/** Bundled framework logos (assets/presets), as Temps' own dashboard shows them. */
+const PRESET_LOGOS: Record<string, string> = {
+  angular: 'angular', astro: 'astro', autopack: 'autopack', custom: 'custom', dart: 'dart', deno: 'deno',
+  django: 'django', docker: 'docker', dockercompose: 'docker', dockerfile: 'dockerfile', docusaurus: 'docusaurus',
+  dotnet: 'dotnet', elixir: 'elixir', fastapi: 'fastapi', flask: 'flask', go: 'go', java: 'java', laravel: 'laravel',
+  nextjs: 'nextjs', nixpacks: 'nixpacks', nixpacksnode: 'nodejs', nixpacksstatic: 'static', node: 'nodejs',
+  nodejs: 'nodejs', nuxt: 'nuxt', php: 'php', python: 'python', rails: 'rails', react: 'react', remix: 'remix',
+  rsbuild: 'rsbuild', ruby: 'ruby', rust: 'rust', solidstart: 'solidstart', static: 'static', sveltekit: 'sveltekit',
+  vite: 'vite', vue: 'vue',
+}
+export function presetLogo(preset: string | null): string {
+  return `assets/presets/${(preset && PRESET_LOGOS[preset]) || 'custom'}.png`
+}
+
+/** Only the latest request may fill the list, so fast typing never shows an older search. */
+let projectRequest = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+async function loadProjects(instanceId: string, page = 1, search = read(projectSearch)): Promise<void> {
+  if (!instanceId) return
+  const id = ++projectRequest
+  set(projectError, null)
   try {
-    const list = await plugin.request('temps.projects', { instanceId })
-    if (read(bindInstanceDraft) === instanceId) {
-      set(projectList, list)
-      const choice = read(bindProjectChoice)
-      if (!choice || (choice !== OTHER && !list.projects.some((p) => p.slug === choice))) {
-        const guess = read(instances)?.detectedSlug
-        set(bindProjectChoice, list.projects.length === 0 ? OTHER : list.projects.some((p) => p.slug === guess) ? guess! : list.projects[0]!.slug)
-      }
-    }
+    const result = await plugin.request('temps.projects', { instanceId, page, search })
+    if (id === projectRequest) set(projectPage, result)
   } catch (e) {
-    set(projectListError, message(e))
-    set(bindProjectChoice, OTHER)
-  } finally {
-    loadingProjectsFor = null
+    if (id === projectRequest) {
+      set(projectPage, null)
+      set(projectError, message(e))
+    }
   }
+}
+/** Loads the first page unless the picker already shows this instance. */
+function ensureProjects(instanceId: string): void {
+  const p = read(projectPage)
+  if (instanceId && (!p || p.instanceId !== instanceId) && !read(projectError)) void loadProjects(instanceId, 1)
 }
 
 let refreshing = false
@@ -107,7 +121,7 @@ async function refresh(): Promise<void> {
     if (!read(bindInstanceDraft) || !list.instances.some((i) => i.id === read(bindInstanceDraft))) {
       set(bindInstanceDraft, list.activeInstanceId ?? list.instances[0]?.id ?? '')
     }
-    if (list.instances.length > 0 && (s.setup === 'project' || read(managing))) void loadProjects(read(bindInstanceDraft))
+    if (list.instances.length > 0 && (s.setup === 'project' || read(managing))) ensureProjects(read(bindInstanceDraft))
     set(errors, s.configured && !s.problem ? (await plugin.request('temps.errors')).errors : [])
   } catch (e) {
     set(notice, { tone: 'danger', text: message(e) })
@@ -329,19 +343,67 @@ function InstanceList({ v }: { v: TempsInstancesView }) {
   )
 }
 
+async function bindProject(instanceId: string, projectSlug: string | null): Promise<void> {
+  const ok = await act(`bind:${projectSlug ?? ''}`, () => plugin.request('temps.bind', { instanceId, projectSlug }))
+  if (ok) {
+    set(bindSlugDraft, '')
+    set(managing, false)
+  }
+}
+
+function ProjectCard({ p, instanceId, v }: { p: TempsProjectItem; instanceId: string; v: TempsInstancesView }) {
+  const working = read(busy)
+  const current = v.binding?.instanceId === instanceId && (v.binding.projectSlug ?? v.detectedSlug) === p.slug
+  const detected = p.slug === v.detectedSlug
+  return (
+    <Box direction="row" align="center" gap="sm" padding="sm" border={current ? 'accent' : true} radius="md" background="card">
+      <Image src={presetLogo(p.preset)} alt={p.preset ? `${p.preset} logo` : ''} size="sm" rounded />
+      <Box grow shrink minWidth={0} gap="none">
+        <Text weight="semibold" truncate>
+          {p.name}
+        </Text>
+        <Text muted size="xs" truncate>
+          {p.repo ?? p.slug}
+        </Text>
+        <Text muted size="xs">
+          {p.lastDeployedAt ? (
+            <>
+              {'Deployed '}
+              <RelativeTime at={p.lastDeployedAt} format="short" />
+            </>
+          ) : (
+            'Never deployed'
+          )}
+        </Text>
+      </Box>
+      <Stack gap="xs" align="end">
+        {current ? <Badge tone="accent">Current</Badge> : detected ? <Badge tone="success">Git remote</Badge> : null}
+        <Button
+          size="sm"
+          variant={detected && !current ? 'solid' : 'outline'}
+          disabled={working !== null || current}
+          onPress={() => bindProject(instanceId, p.slug)}
+        >
+          {working === `bind:${p.slug}` ? 'Checking…' : 'Use'}
+        </Button>
+      </Stack>
+    </Box>
+  )
+}
+
 function BindForm({ v }: { v: TempsInstancesView }) {
   const working = read(busy)
   const instanceId = read(bindInstanceDraft)
-  const list = read(projectList)
-  const listed = list?.instanceId === instanceId ? list : null
-  const listError = read(projectListError)
-  const choice = read(bindProjectChoice)
-  const typing = choice === OTHER || (!listed && listError !== null)
-  const slug = typing ? read(bindSlugDraft).trim() : choice
+  const page = read(projectPage)
+  const shown = page?.instanceId === instanceId ? page : null
+  const listError = read(projectError)
+  const search = read(projectSearch)
   if (v.instances.length === 0) return null
+  const pages = shown ? Math.max(1, Math.ceil(shown.total / shown.perPage)) : 1
+  const typed = read(bindSlugDraft).trim()
   return (
-    <Stack gap="xs">
-      <Heading level={3}>This repository</Heading>
+    <Stack gap="sm">
+      <Heading level={3}>Choose the project</Heading>
       <Text muted size="xs" truncate>
         {v.remote ?? v.checkout ?? 'No git checkout found for this workspace; the choice is kept for this workspace.'}
       </Text>
@@ -352,68 +414,79 @@ function BindForm({ v }: { v: TempsInstancesView }) {
           options={v.instances.map((i) => ({ value: i.id, label: i.name }))}
           onChange={(id) => {
             set(bindInstanceDraft, id)
-            set(bindProjectChoice, '')
-            void loadProjects(id)
+            set(projectPage, null)
+            set(projectError, null)
+            void loadProjects(id, 1)
           }}
         />
       ) : null}
-      {listed && listed.projects.length > 0 ? (
-        <Select
-          label="Project"
-          value={choice}
-          options={[
-            ...listed.projects.map((p) => ({ value: p.slug, label: p.name === p.slug ? p.slug : `${p.name} (${p.slug})` })),
-            { value: OTHER, label: listed.complete ? 'Another slug…' : 'Not listed; type its slug…' },
-          ]}
-          onChange={(c) => set(bindProjectChoice, c)}
-        />
-      ) : null}
-      {!listed && !listError ? (
-        <Row gap="xs">
-          <Spinner label="Loading projects…" labelHidden />
-          <Text muted size="xs">
-            Loading projects…
-          </Text>
-        </Row>
-      ) : null}
-      {listed && listed.projects.length === 0 ? (
-        <Text muted size="xs">
-          No projects on this instance yet; type the slug of one you will create.
-        </Text>
-      ) : null}
+      <Input
+        label="Search projects"
+        labelHidden
+        type="search"
+        placeholder="Search projects"
+        value={search}
+        onChange={(q) => {
+          set(projectSearch, q)
+          if (searchTimer) clearTimeout(searchTimer)
+          searchTimer = setTimeout(() => void loadProjects(instanceId, 1, q), 300)
+        }}
+        onSubmit={(q) => void loadProjects(instanceId, 1, q)}
+      />
       {listError ? (
-        <Row gap="xs">
-          <Text muted size="xs">
-            {`Could not list projects: ${listError}`}
-          </Text>
-          <Button variant="ghost" size="sm" onPress={() => void loadProjects(instanceId, true)}>
-            Retry
+        <Callout tone="warning" title="Could not list projects">
+          <Stack gap="xs">
+            <Text size="sm">{listError}</Text>
+            <Row>
+              <Button variant="outline" size="sm" onPress={() => void loadProjects(instanceId, 1)}>
+                Retry
+              </Button>
+            </Row>
+          </Stack>
+        </Callout>
+      ) : !shown ? (
+        <Skeleton shape="block" lines={3} label="Loading projects" />
+      ) : shown.projects.length === 0 ? (
+        <Text muted size="sm">
+          {shown.search ? `No project matches "${shown.search}".` : 'No projects on this instance yet.'}
+        </Text>
+      ) : (
+        <Stack gap="xs">
+          {shown.projects.map((p) => (
+            <ProjectCard key={p.slug} p={p} instanceId={instanceId} v={v} />
+          ))}
+        </Stack>
+      )}
+      {shown && pages > 1 ? (
+        <Row justify="between" align="center">
+          <Button variant="ghost" size="sm" disabled={shown.page <= 1} onPress={() => void loadProjects(instanceId, shown.page - 1, shown.search)}>
+            Previous
+          </Button>
+          <Text muted size="xs">{`Page ${shown.page} of ${pages} · ${shown.total} projects`}</Text>
+          <Button variant="ghost" size="sm" disabled={shown.page >= pages} onPress={() => void loadProjects(instanceId, shown.page + 1, shown.search)}>
+            Next
           </Button>
         </Row>
       ) : null}
-      {typing ? (
-        <Input
-          label="Project slug"
-          placeholder={v.detectedSlug ? `${v.detectedSlug} (from the git remote)` : 'my-app'}
-          value={read(bindSlugDraft)}
-          onChange={(s) => set(bindSlugDraft, s)}
-        />
-      ) : null}
-      <Row>
-        <Button
-          variant="outline"
-          disabled={!instanceId || (!slug && !(typing && v.detectedSlug)) || working !== null}
-          onPress={async () => {
-            const ok = await act('bind', () => plugin.request('temps.bind', { instanceId, projectSlug: slug || null }))
-            if (ok) {
-              set(bindSlugDraft, '')
-              set(managing, false)
-            }
-          }}
-        >
-          {working === 'bind' ? 'Checking…' : 'Use for this repository'}
-        </Button>
-      </Row>
+      <Collapsible title="Type a project slug instead" defaultOpen={listError !== null}>
+        <Stack gap="xs">
+          <Input
+            label="Project slug"
+            placeholder={v.detectedSlug ? `${v.detectedSlug} (from the git remote)` : 'my-app'}
+            value={read(bindSlugDraft)}
+            onChange={(s) => set(bindSlugDraft, s)}
+          />
+          <Row>
+            <Button
+              variant="outline"
+              disabled={!instanceId || (!typed && !v.detectedSlug) || working !== null}
+              onPress={() => bindProject(instanceId, typed || null)}
+            >
+              {working === `bind:${typed}` ? 'Checking…' : 'Use this slug'}
+            </Button>
+          </Row>
+        </Stack>
+      </Collapsible>
     </Stack>
   )
 }
@@ -581,7 +654,7 @@ export default function Panel() {
               label={read(managing) ? 'Close instances' : 'Instances and sign-in'}
               onPress={() => {
                 set(managing, !read(managing))
-                if (read(managing)) void loadProjects(read(bindInstanceDraft))
+                if (read(managing)) ensureProjects(read(bindInstanceDraft))
               }}
             />
           ) : null}

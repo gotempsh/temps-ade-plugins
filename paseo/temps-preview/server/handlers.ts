@@ -116,7 +116,8 @@ export function createHandlers(deps: HandlerDeps) {
         if (!repo || !binding) throw new UserError('Open a workspace first.')
         return { message, repo, binding }
       }),
-    projects: (i: { instanceId: string }) => readable(() => service.projects(i.instanceId)),
+    projects: (i: { instanceId: string; page?: number; perPage?: number; search?: string }) =>
+      readable(() => service.projects(i.instanceId, i)),
     revokeInstance: (i: { id: string }) =>
       readable(async () => {
         await service.removeInstance(i.id)

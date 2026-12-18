@@ -9,7 +9,7 @@ import {
   type ServiceContext,
   type TempsErrorItem,
   type TempsInstancesView,
-  type TempsProjectList,
+  type TempsProjectPage,
   type TempsStatusView,
 } from './temps-client/index'
 
@@ -107,8 +107,8 @@ export class TempsCore {
     return this.service.removeInstance(id)
   }
 
-  projects(instanceId: string): Promise<TempsProjectList> {
-    return this.service.projects(instanceId)
+  projects(instanceId: string, opts: { page?: number; search?: string } = {}): Promise<TempsProjectPage> {
+    return this.service.projects(instanceId, { ...opts, perPage: 8 })
   }
 
   async bind(input: { instanceId: string; projectSlug?: string | null }): Promise<string> {

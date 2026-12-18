@@ -178,12 +178,23 @@ describe('no checkout found', () => {
     expect((await core.status()).setup).not.toBe('project')
   })
 
-  test('projects on an instance are listed by name for the picker', async () => {
+  test('projects come a page at a time, searched by Temps, with preset, repo and last deploy', async () => {
+    const asked: string[] = []
     const { core } = setup({}, {
-      'GET /projects': () => ({ projects: [{ ...project, slug: 'zeta', name: 'Zeta' }, project], total: 2, page: 1, per_page: 100 }),
+      'GET /projects': (url: URL) => {
+        asked.push(url.search)
+        return {
+          projects: [{ ...project, preset: 'Next.js', repo_owner: 'acme', repo_name: 'shop', last_deployment: 1700000000000 }],
+          total: 9, page: 2, per_page: 8,
+        }
+      },
     })
-    const list = await core.projects('a')
-    expect(list).toEqual({ instanceId: 'a', projects: [{ slug: project.slug, name: project.name }, { slug: 'zeta', name: 'Zeta' }], complete: true })
+    const page = await core.projects('a', { page: 2, search: ' sh ' })
+    expect(asked).toEqual(['?page=2&per_page=8&search=sh'])
+    expect(page).toEqual({
+      instanceId: 'a', search: 'sh', page: 2, perPage: 8, total: 9,
+      projects: [{ slug: project.slug, name: project.name, preset: 'nextjs', repo: 'acme/shop', lastDeployedAt: 1700000000000 }],
+    })
   })
 })
 

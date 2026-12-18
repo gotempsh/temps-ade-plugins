@@ -9,6 +9,10 @@ export interface Project {
   enable_preview_environments: boolean;
   repo_owner?: string | null;
   repo_name?: string | null;
+  /** Framework preset, e.g. "nextjs" or "dockerfile". */
+  preset?: string | null;
+  /** Last deployment time, milliseconds since the epoch. */
+  last_deployment?: number | null;
 }
 
 export interface Environment {

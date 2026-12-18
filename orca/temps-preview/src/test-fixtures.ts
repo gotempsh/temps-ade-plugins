@@ -1,5 +1,5 @@
 // Stand-in worker answers shared by panel.test.tsx and panel.check.ts.
-import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
+import type { TempsProjectItem, TempsProjectPage, TempsInstancesView, TempsStatusView } from './temps-client/view'
 
 export const ready: TempsStatusView = {
   configured: true, problem: null, setup: null, instanceId: 'a', instanceName: 'temps.test',
@@ -22,8 +22,29 @@ export const oneInstance: TempsInstancesView = {
 }
 export const twoInstances: TempsInstancesView = { ...oneInstance, instances: [a, b] }
 export const noInstances: TempsInstancesView = { ...oneInstance, instances: [], activeInstanceId: null }
-export const projectsOnA = {
-  instanceId: 'a',
-  projects: [{ slug: 'blog', name: 'Blog' }, { slug: 'shop', name: 'Shop' }],
-  complete: true,
+const day = 86_400_000
+const now = Date.parse('2026-12-17T12:00:00Z')
+/** Twelve projects on instance "a", as Temps lists them (newest first, by name here). */
+export const allProjectsOnA: TempsProjectItem[] = [
+  { slug: 'shop', name: 'Shop', preset: 'nextjs', repo: 'acme/shop', lastDeployedAt: now - day },
+  { slug: 'blog', name: 'Blog', preset: 'astro', repo: 'acme/blog', lastDeployedAt: now - 3 * day },
+  { slug: 'api', name: 'API', preset: 'rust', repo: 'acme/api', lastDeployedAt: now - 2 * day },
+  { slug: 'docs', name: 'Docs', preset: 'docusaurus', repo: 'acme/docs', lastDeployedAt: null },
+  { slug: 'admin', name: 'Admin', preset: 'vite', repo: 'acme/admin', lastDeployedAt: now - 9 * day },
+  { slug: 'worker', name: 'Worker', preset: 'dockerfile', repo: null, lastDeployedAt: now - day },
+  { slug: 'landing', name: 'Landing', preset: 'static', repo: 'acme/landing', lastDeployedAt: now },
+  { slug: 'mobile-api', name: 'Mobile API', preset: 'go', repo: 'acme/mobile-api', lastDeployedAt: now - 4 * day },
+  { slug: 'billing', name: 'Billing', preset: 'django', repo: 'acme/billing', lastDeployedAt: now - 5 * day },
+  { slug: 'status', name: 'Status page', preset: null, repo: null, lastDeployedAt: null },
+  { slug: 'search', name: 'Search', preset: 'python', repo: 'acme/search', lastDeployedAt: now - 6 * day },
+  { slug: 'mail', name: 'Mail', preset: 'nodejs', repo: 'acme/mail', lastDeployedAt: now - 7 * day },
+]
+/** Stands in for the worker's `temps.projects`: pages of 8, searched by name or slug. */
+export function projectPages(all: TempsProjectItem[] = allProjectsOnA, instanceId = 'a') {
+  return ({ page = 1, search = '' }: { instanceId: string; page?: number; search?: string }): TempsProjectPage => {
+    const q = search.trim().toLowerCase()
+    const hits = all.filter((p) => !q || p.name.toLowerCase().includes(q) || p.slug.includes(q))
+    return { instanceId, search: search.trim(), page, perPage: 8, total: hits.length, projects: hits.slice((page - 1) * 8, page * 8) }
+  }
 }
+export const projectsOnA: TempsProjectPage = projectPages()({ instanceId: 'a' })
