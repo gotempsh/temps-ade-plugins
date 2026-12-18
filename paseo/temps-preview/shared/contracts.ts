@@ -116,6 +116,13 @@ export const instancesView = z.object({
   instances: z.array(
     z.object({ id: z.string(), name: z.string(), serverUrl: z.string(), email: z.string().nullable(), minted: z.boolean(), signedIn: z.boolean() }),
   ),
+  matches: z.array(
+    z.object({
+      instanceId: z.string(),
+      instanceName: z.string(),
+      project: z.object({ slug: z.string(), name: z.string(), preset: z.string().nullable(), repo: z.string().nullable(), lastDeployedAt: z.number().nullable() }),
+    }),
+  ),
   repo: z.string().nullable(),
   checkout: z.string().nullable(),
   remote: z.string().nullable(),

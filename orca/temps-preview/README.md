@@ -17,8 +17,10 @@ take a pasted API token instead. Keys go to Orca's encrypted secrets; only the w
 and only sends each to its own server.
 
 Several instances (personal, staging, a client's server) can be connected from the gear in the
-panel header. Each repository uses the instance that has its project (found by its git remote and
-remembered); when none or several match, the panel asks which instance and project to use.
+panel header. The plugin reads the workspace's git remote and links the Temps project that deploys
+that repository (its owner/repo, on any connected instance) at once. When several projects deploy it
+(a monorepo), it lists just those; when none does, it shows every project, with logos and search,
+to link by hand. Change the link any time from the gear.
 Removing an instance revokes the key that sign-in created.
 
 Access it asks for: its own storage and secrets, reading workspaces and agents, and typing into

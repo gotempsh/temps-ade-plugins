@@ -304,10 +304,10 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
   const typing = choice === OTHER || !current
   const projectSlug = typing ? slug.trim() : choice
 
-  async function save() {
+  async function save(target = { instanceId, projectSlug: projectSlug || null }) {
     setSaving(true)
     try {
-      const r = await bind({ ...workspace, instanceId, projectSlug: projectSlug || null })
+      const r = await bind({ ...workspace, ...target })
       if (await update((v) => ({ ...v, bindings: { ...v.bindings, [r.repo]: r.binding } }))) {
         toast.show(r.message, { variant: 'success' })
         onBound?.()
@@ -323,6 +323,16 @@ export function BindCard({ view, workspace, onBound }: { view: InstancesView; wo
     <SettingsSection title="This repository">
       <SettingsCard>
         <SettingsRow label={view.remote ?? view.checkout ?? view.repo} />
+        {view.matches.map((m) => (
+          <SettingsAction
+            key={`${m.instanceId}:${m.project.slug}`}
+            label={`${m.project.name}${view.instances.length > 1 ? ` on ${m.instanceName}` : ''}`}
+            hint={`Deploys this repository${m.project.lastDeployedAt ? ` · last deploy ${new Date(m.project.lastDeployedAt).toLocaleDateString()}` : ''}`}
+            actionLabel={view.binding?.projectSlug === m.project.slug && view.binding.instanceId === m.instanceId ? 'In use' : 'Use'}
+            disabled={saving || (view.binding?.projectSlug === m.project.slug && view.binding.instanceId === m.instanceId)}
+            onPress={() => void save({ instanceId: m.instanceId, projectSlug: m.project.slug })}
+          />
+        ))}
         {view.instances.length > 1 ? (
           <SettingsSelect
             label="Temps instance"

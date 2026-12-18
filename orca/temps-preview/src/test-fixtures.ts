@@ -24,7 +24,7 @@ const a = { id: 'a', name: 'temps.test', serverUrl: 'https://temps.test', email:
 const b = { id: 'b', name: 'Staging', serverUrl: 'https://staging.temps.test', email: null, minted: false, signedIn: true }
 
 export const oneInstance: TempsInstancesView = {
-  instances: [a], repo: 'github.com/acme/shop', checkout: '/repo', remote: 'github.com/acme/shop', detectedSlug: 'shop', binding: null, activeInstanceId: 'a', activeProjectSlug: 'shop',
+  matches: [], instances: [a], repo: 'github.com/acme/shop', checkout: '/repo', remote: 'github.com/acme/shop', detectedSlug: 'shop', binding: null, activeInstanceId: 'a', activeProjectSlug: 'shop',
 }
 export const twoInstances: TempsInstancesView = { ...oneInstance, instances: [a, b] }
 export const noInstances: TempsInstancesView = { ...oneInstance, instances: [], activeInstanceId: null }

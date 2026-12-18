@@ -81,6 +81,8 @@ export interface TempsInstancesView {
   instances: TempsInstanceItem[]
   /** The repository key bindings are stored under, or null without a workspace. */
   repo: string | null
+  /** Projects on any instance that deploy this workspace's git repository (empty without a remote). */
+  matches: { instanceId: string; instanceName: string; project: TempsProjectItem }[]
   /** What the plugin found for this workspace, shown so a wrong guess is visible. */
   checkout: string | null
   /** The git remote, without credentials, or null when there is none. */

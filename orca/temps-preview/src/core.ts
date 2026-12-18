@@ -46,6 +46,10 @@ export interface CoreHost {
   readContext(): Promise<WorkspaceContext | null>
   /** Path of the workspace checkout, to guess the project from its git remote. */
   workspacePath(workspace: WorkspaceContext): Promise<string | null>
+  /** The checked-out branch of a checkout, when Orca did not say; null when it is not a git checkout. */
+  gitBranch?(path: string): Promise<string | null>
+  /** Orca's own branch for the workspace from its workspace list, when readContext had none. */
+  listedBranch?(workspace: WorkspaceContext): Promise<string | null>
   gitRemote(path: string): Promise<string | null>
   listAgents(workspaceId: string | undefined): Promise<AgentInfo[]>
   sendText(terminalId: string, text: string): Promise<boolean>
@@ -83,7 +87,11 @@ export class TempsCore {
     const path = await this.host.workspacePath(w).catch(() => null)
     // Without a checkout path the choice is still remembered, under the workspace itself.
     const fallbackKey = w.workspaceId ? `workspace:${w.workspaceId}` : w.displayName ? `workspace-name:${w.displayName}` : null
-    return { ctx: { branch: w.branch, path, fallbackKey }, workspaceId: w.workspaceId }
+    // Orca reports an empty branch for some workspaces; never let that reach Temps as branch "".
+    let branch = w.branch.trim()
+    if (!branch) branch = ((await this.host.listedBranch?.(w).catch(() => null)) ?? '').trim()
+    if (!branch && path) branch = ((await this.host.gitBranch?.(path).catch(() => null)) ?? '').trim()
+    return { ctx: { branch, path, fallbackKey }, workspaceId: w.workspaceId }
   }
 
   async status(): Promise<TempsStatusView> {

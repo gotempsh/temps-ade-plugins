@@ -151,6 +151,33 @@ test('project cards: logos, last deploy, pages and search', async () => {
   await view.unmount()
 })
 
+test('projects that deploy the repository are offered first; the full list is folded away', async () => {
+  let bound: unknown = null
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: '2 Temps projects deploy acme/shop. Choose the one for this workspace.' }),
+        'temps.instances': (): TempsInstancesView => ({
+          ...oneInstance,
+          matches: [
+            { instanceId: 'a', instanceName: 'temps.test', project: allProjectsOnA[0]! },
+            { instanceId: 'a', instanceName: 'temps.test', project: { ...allProjectsOnA[2]!, slug: 'shop-api', name: 'Shop API' } },
+          ],
+        }),
+        'temps.errors': { errors: [] },
+        'temps.projects': projectPages(),
+        'temps.bind': (input) => ((bound = input), { message: 'ok' }),
+      },
+    }),
+  })
+  assert.ok(view.find({ text: 'These projects deploy this repository:' }))
+  assert.ok(!view.find({ label: 'Search projects' }), 'the full list stays folded')
+  await view.press({ type: 'ListItem', text: /Shop API/ })
+  assert.deepEqual(bound, { instanceId: 'a', projectSlug: 'shop-api' })
+  clean(view)
+  await view.unmount()
+})
+
 test('projects cannot be listed: the slug can still be typed', async () => {
   let bound: unknown = null
   const view = await mount(panel, {

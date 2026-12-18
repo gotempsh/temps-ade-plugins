@@ -1,9 +1,10 @@
 // The plugin's worker: Orca runs it in Node on the Orca host. It owns the network calls and the
 // API tokens, which never reach the panel.
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { TempsCore, UserError, describeApiError, type CoreHost } from './core'
+import { TempsCore, UserError, describeApiError, type CoreHost, type WorkspaceContext } from './core'
 import type { InstanceStore, ProjectBinding, TempsInstance } from './temps-client/index'
 import './protocol'
 
@@ -35,6 +36,42 @@ function gitRemote(path: string): Promise<string | null> {
   })
 }
 
+/** The focused workspace in Orca's list: by id, else by name (and branch, when Orca gave one). */
+/**
+ * Orca workspace ids carry the checkout folder: "<project>::<path>" or "<project>::<path>::workspace:<id>".
+ */
+export function pathFromWorkspaceId(id: string | undefined): string | null {
+  return id?.split('::').find((part) => part.startsWith('/') || /^[A-Za-z]:[\\/]/.test(part)) ?? null
+}
+
+const loggedMisses = new Set<string>()
+
+/** The focused workspace's checkout: Orca's list entry when it has one, else the folder in its id. */
+async function findWorkspace(orca: OrcaWorkerApi, current: WorkspaceContext): Promise<{ path: string; branch: string } | null> {
+  const idPath = pathFromWorkspaceId(current.workspaceId)
+  const { workspaces, truncated } = await orca.host.call('workspace.list')
+  const match =
+    (current.workspaceId ? workspaces.find((w) => w.id === current.workspaceId) : undefined) ??
+    (idPath ? workspaces.find((w) => w.path === idPath) : undefined) ??
+    onlyOne(workspaces.filter((w) => w.name === current.displayName && (!current.branch || w.branch === current.branch)))
+  if (match) return { path: match.path, branch: match.branch ?? '' }
+  if (idPath && existsSync(idPath)) return { path: idPath, branch: '' }
+  const id = current.workspaceId ?? current.displayName ?? '?'
+  if (!loggedMisses.has(id)) {
+    loggedMisses.add(id)
+    orca.log(`No checkout found for workspace ${id}; ${workspaces.length} listed${truncated ? ' (truncated)' : ''}.`)
+  }
+  return null
+}
+
+function gitBranch(path: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', path, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { timeout: 3000 }, (err, stdout) =>
+      resolve(err ? null : stdout.trim() || null),
+    )
+  })
+}
+
 function onlyOne<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined
 }
@@ -45,14 +82,12 @@ export function orcaHost(orca: OrcaWorkerApi): CoreHost {
     clientName: `Orca on ${hostname() || 'this computer'}`,
     readContext: () => orca.host.call('workspace.readContext'),
     async workspacePath(current) {
-      const { workspaces } = await orca.host.call('workspace.list')
-      const match =
-        (current.workspaceId ? workspaces.find((w) => w.id === current.workspaceId) : undefined) ??
-        onlyOne(workspaces.filter((w) => w.name === current.displayName && w.branch === current.branch)) ??
-        onlyOne(workspaces.filter((w) => w.branch === current.branch && current.branch !== ''))
-      if (!match) orca.log(`No checkout found for workspace ${current.workspaceId ?? current.displayName}`)
-      return match?.path ?? null
+      return (await findWorkspace(orca, current))?.path || null
     },
+    async listedBranch(current) {
+      return (await findWorkspace(orca, current))?.branch || null
+    },
+    gitBranch,
     gitRemote,
     async listAgents(workspaceId) {
       const { agents } = await orca.host.call('agents.list', workspaceId ? { workspaceId } : {})

@@ -10,6 +10,7 @@ See the [Temps](https://temps.sh) preview for each workspace's branch without le
 Messages go into the composer, not straight to the agent, so you can review and send them.
 
 Connect Temps from the panel or Settings → Plugins → Temps: enter the server URL and sign in
-with your browser, or paste an API token. Connect several instances if you have them; each
-repository uses the one that has its project, or the one you choose in the panel. Keys are only
+with your browser, or paste an API token. Connect several instances if you have them; the
+plugin reads the workspace's git remote and links the project that deploys that repository on any of
+them. When several do (a monorepo), or none, you choose in the panel. Keys are only
 sent to their own server, from the daemon side.

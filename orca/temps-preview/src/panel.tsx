@@ -364,14 +364,14 @@ export function ago(at: number, now = Date.now()): string {
 }
 
 /** A whole-row press target: Orca's ListItem may hold any content as long as nothing inside it is pressable. */
-function ProjectRow({ p, instanceId, v }: { p: TempsProjectItem; instanceId: string; v: TempsInstancesView }) {
+function ProjectRow({ p, instanceId, v, where }: { p: TempsProjectItem; instanceId: string; v: TempsInstancesView; where?: string }) {
   const working = read(busy)
   const current = v.binding?.instanceId === instanceId && (v.binding.projectSlug ?? v.detectedSlug) === p.slug
   const detected = p.slug === v.detectedSlug
   const checking = working === `bind:${p.slug}`
   const note = checking
     ? 'Checking…'
-    : [current ? 'In use here' : detected ? 'Matches the git remote' : null, p.lastDeployedAt ? `deployed ${ago(p.lastDeployedAt)}` : 'never deployed']
+    : [current ? 'In use here' : detected ? 'Matches the git remote' : null, where ?? null, p.lastDeployedAt ? `deployed ${ago(p.lastDeployedAt)}` : 'never deployed']
         .filter(Boolean)
         .join(' · ')
   return (
@@ -406,12 +406,54 @@ function BindForm({ v }: { v: TempsInstancesView }) {
   if (v.instances.length === 0) return null
   const pages = shown ? Math.max(1, Math.ceil(shown.total / shown.perPage)) : 1
   const typed = read(bindSlugDraft).trim()
+  const manyInstances = new Set(v.matches.map((m) => m.instanceId)).size > 1
+  const all = (
+    <AllProjects v={v} instanceId={instanceId} shown={shown} listError={listError} search={search} pages={pages} typed={typed} working={working} />
+  )
   return (
     <Stack gap="sm">
       <Heading level={3}>Choose the project</Heading>
       <Text muted size="xs" truncate>
         {v.remote ?? v.checkout ?? 'No git checkout found for this workspace; the choice is kept for this workspace.'}
       </Text>
+      {v.matches.length > 0 ? (
+        <>
+          <Text size="sm">{`${v.matches.length === 1 ? 'This project deploys' : 'These projects deploy'} this repository:`}</Text>
+          <List label="Projects that deploy this repository">
+            {v.matches.map((m) => (
+              <ProjectRow key={`${m.instanceId}:${m.project.slug}`} p={m.project} instanceId={m.instanceId} v={v} where={manyInstances ? m.instanceName : undefined} />
+            ))}
+          </List>
+          <Collapsible title="Another project">{all}</Collapsible>
+        </>
+      ) : (
+        all
+      )}
+    </Stack>
+  )
+}
+
+function AllProjects({
+  v,
+  instanceId,
+  shown,
+  listError,
+  search,
+  pages,
+  typed,
+  working,
+}: {
+  v: TempsInstancesView
+  instanceId: string
+  shown: TempsProjectPage | null
+  listError: string | null
+  search: string
+  pages: number
+  typed: string
+  working: string | null
+}) {
+  return (
+    <Stack gap="sm">
       {v.instances.length > 1 ? (
         <Select
           label="Temps instance"

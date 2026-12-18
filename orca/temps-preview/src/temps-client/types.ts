@@ -9,6 +9,10 @@ export interface Project {
   enable_preview_environments: boolean;
   repo_owner?: string | null;
   repo_name?: string | null;
+  /** Clone URL of the repository the project deploys, when it deploys from git. */
+  git_url?: string | null;
+  /** Folder inside the repository the project builds, for monorepos. */
+  directory?: string | null;
   /** Framework preset, e.g. "nextjs" or "dockerfile". */
   preset?: string | null;
   /** Last deployment time, milliseconds since the epoch. */

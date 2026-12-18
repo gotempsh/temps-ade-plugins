@@ -5,8 +5,8 @@ import { TempsApiError, TempsClient, phaseOf } from './client'
 import { errorHeading, formatBuildFailureForAgent, formatErrorForAgent, phaseLabel, summarize } from './format'
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
-import type { BranchStatus } from './types'
-import type { TempsErrorItem, TempsInstancesView, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
+import type { BranchStatus, Project } from './types'
+import type { TempsErrorItem, TempsInstancesView, TempsProjectItem, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -44,8 +44,35 @@ interface RepoInfo {
 
 /** How long "no instance has this project" is remembered before probing the instances again. */
 const MISS_TTL_MS = 5 * 60_000
+const PROJECTS_TTL_MS = 5 * 60_000
+
+/** "owner/repo", lowercased, from any remote or clone URL form; null when it has no owner. */
+export function ownerRepo(remote: string | null | undefined): string | null {
+  // A local path remote ("/srv/git/shop", "../shop") names no hosted repository.
+  if (!remote || /^(\/|\.|file:)/.test(remote.trim())) return null
+  const parts = (repoKey(remote, null) ?? '').split('/').filter(Boolean)
+  // host/owner/repo (GitLab subgroups add more segments; the last two still name the repository)
+  return parts.length >= 3 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : null
+}
+
+function projectRepo(p: Project): string | null {
+  if (p.repo_owner && p.repo_name) return `${p.repo_owner}/${p.repo_name}`.toLowerCase().replace(/\.git$/, '')
+  return ownerRepo(p.git_url)
+}
+
+export function projectItem(p: Project): TempsProjectItem {
+  return {
+    slug: p.slug,
+    name: p.name,
+    preset: p.preset ? p.preset.toLowerCase().replace(/[^a-z0-9]/g, '') || null : null,
+    repo: p.repo_owner && p.repo_name ? `${p.repo_owner}/${p.repo_name}` : null,
+    lastDeployedAt: p.last_deployment ?? null,
+  }
+}
 
 export class TempsService {
+  /** Every project per instance, to match a git remote against; refreshed after PROJECTS_TTL_MS. */
+  private readonly projectCache = new Map<string, { at: number; projects: Project[] }>()
   /** Instance found by probing, per repository, for hosts whose store cannot persist bindings. */
   private readonly found = new Map<string, { instanceId: string | null; at: number }>()
 
@@ -62,6 +89,35 @@ export class TempsService {
 
   private client(instance: TempsInstance, token: string): TempsClient {
     return new TempsClient({ baseUrl: instance.serverUrl, token, fetch: this.deps.fetch })
+  }
+
+  private async allProjects(instance: TempsInstance, token: string): Promise<Project[]> {
+    const hit = this.projectCache.get(instance.id)
+    if (hit && this.now() - hit.at < PROJECTS_TTL_MS) return hit.projects
+    const client = this.client(instance, token)
+    const projects: Project[] = []
+    for (let page = 1; page <= 10; page++) {
+      const res = await client.listProjects({ page, perPage: 100 })
+      projects.push(...res.projects)
+      if (res.projects.length < 100 || projects.length >= res.total) break
+    }
+    this.projectCache.set(instance.id, { at: this.now(), projects })
+    return projects
+  }
+
+  /** Projects on any instance whose repository is this remote's owner/repo. Unreachable instances are skipped. */
+  private async repoMatches(remote: string | null, instances: TempsInstance[]): Promise<{ instance: TempsInstance; project: Project }[]> {
+    const want = ownerRepo(remote)
+    if (!want) return []
+    const found = await Promise.all(
+      instances.map(async (instance) => {
+        const token = await this.deps.store.getToken(instance.id)
+        if (!token) return []
+        const projects = await this.allProjects(instance, token).catch(() => [] as Project[])
+        return projects.filter((p) => projectRepo(p) === want).map((project) => ({ instance, project }))
+      }),
+    )
+    return found.flat()
   }
 
   /** The first instance that has the project, remembered per repository. */
@@ -95,9 +151,31 @@ export class TempsService {
     const none = { instance: null, projectSlug: null }
     if (instances.length === 0) return { ...none, problem: 'Connect a Temps instance to see this workspace\'s previews.', setup: 'server' }
     if (!ctx) return { ...none, problem: 'Open a workspace to see its Temps preview.', setup: 'workspace' }
+    if (!ctx.branch.trim()) {
+      return {
+        ...none,
+        problem: 'Could not tell which git branch this workspace is on, so there is no preview to show. Check out a branch, then refresh.',
+        setup: 'workspace',
+      }
+    }
 
-    const { key, detectedSlug } = await this.repo(ctx)
-    const binding: ProjectBinding | undefined = key ? (await this.deps.store.bindings())[key] : undefined
+    const { key, detectedSlug, remote } = await this.repo(ctx)
+    let binding: ProjectBinding | undefined = key ? (await this.deps.store.bindings())[key] : undefined
+    // Not linked yet: find the project that deploys this repository, and link it when there is just one.
+    if (!binding && remote) {
+      const matches = await this.repoMatches(remote, instances)
+      if (matches.length === 1) {
+        const m = matches[0]!
+        binding = { instanceId: m.instance.id, projectSlug: m.project.slug }
+        if (key) await this.deps.store.bind(key, binding).catch(() => {})
+      } else if (matches.length > 1) {
+        return {
+          ...none,
+          setup: 'project',
+          problem: `${matches.length} Temps projects deploy ${ownerRepo(remote)}. Choose the one for this workspace.`,
+        }
+      }
+    }
     const projectSlug = binding?.projectSlug || detectedSlug
     let instance = binding ? instances.find((i) => i.id === binding.instanceId) ?? null : null
     if (!instance && instances.length === 1) instance = instances[0] ?? null
@@ -144,10 +222,12 @@ export class TempsService {
   /** Instances (without tokens) and what this workspace's repository uses, for a setup form. */
   async instances(ctx: ServiceContext | null): Promise<TempsInstancesView> {
     const list = await this.deps.store.list()
+    const r = await this.resolve(ctx)
     const { key, detectedSlug, remote } = await this.repo(ctx)
     const binding = key ? (await this.deps.store.bindings())[key] ?? null : null
-    const r = await this.resolve(ctx)
+    const matches = remote ? await this.repoMatches(remote, list) : []
     return {
+      matches: matches.map((m) => ({ instanceId: m.instance.id, instanceName: m.instance.name, project: projectItem(m.project) })),
       checkout: ctx?.path ?? null,
       remote: remote ? repoKey(remote, null) : null,
       instances: await Promise.all(list.map(async (i) => ({ ...i, signedIn: !!(await this.deps.store.getToken(i.id)) }))),
@@ -197,13 +277,7 @@ export class TempsService {
         page,
         perPage,
         total: res.total,
-        projects: res.projects.map((p) => ({
-          slug: p.slug,
-          name: p.name,
-          preset: p.preset ? p.preset.toLowerCase().replace(/[^a-z0-9]/g, '') || null : null,
-          repo: p.repo_owner && p.repo_name ? `${p.repo_owner}/${p.repo_name}` : null,
-          lastDeployedAt: p.last_deployment ?? null,
-        })),
+        projects: res.projects.map(projectItem),
       }
     } catch (e) {
       throw new UserError(describeApiError(e, '', instance.name))
@@ -401,7 +475,8 @@ function problemDetail(body: string): string | null {
 /** An environment name for a branch, as Temps names previews: lowercase, dashes, at most 40. */
 export function environmentName(branch: string): string {
   const slug = branch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
-  return slug || 'branch'
+  if (!slug) throw new UserError(`"${branch}" cannot name an environment.`)
+  return slug
 }
 
 export function describeApiError(e: unknown, projectSlug: string, where = 'Temps'): string {

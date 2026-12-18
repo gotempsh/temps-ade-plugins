@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { TempsCore, asPaste, pickAgent, type AgentInfo, type CoreHost } from '../src/core'
+import { pathFromWorkspaceId } from '../src/worker'
+import { ownerRepo } from '../src/temps-client/service'
 import { memoryStore, type ProjectBinding, type TempsInstance } from '../src/temps-client/index'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
@@ -164,6 +166,38 @@ describe('several instances', () => {
     expect(v.instances.map((i) => [i.id, i.signedIn])).toEqual([['a', true], ['b', false]])
     expect(v).toMatchObject({ repo: 'github.com/acme/shop', detectedSlug: 'shop' })
     expect(JSON.stringify(v)).not.toContain('tk_')
+  })
+})
+
+describe('matching the git repository', () => {
+  const storefront = { ...project, slug: 'storefront', name: 'Storefront', repo_owner: 'Acme', repo_name: 'shop' }
+  const other = { ...project, id: 8, slug: 'blog', name: 'Blog', repo_owner: 'acme', repo_name: 'blog' }
+
+  test('one project deploys the repository: linked at once, even when its slug differs from the repo name', async () => {
+    const { core, store } = setup({}, {
+      'GET /projects': () => ({ projects: [other, storefront], total: 2, page: 1, per_page: 100 }),
+      'GET /projects/by-slug/storefront': () => storefront,
+      'GET /projects/7/environments': () => [previewEnv],
+      ...deploys(deployment({ status: 'completed' })),
+    })
+    const s = await core.status()
+    expect(s).toMatchObject({ setup: null, problem: null, projectSlug: 'storefront' })
+    expect(store.bound.get('github.com/acme/shop')).toEqual({ instanceId: 'a', projectSlug: 'storefront' })
+  })
+
+  test('several projects deploy it (a monorepo): the person chooses among them', async () => {
+    const api2 = { ...storefront, id: 9, slug: 'shop-api', name: 'Shop API', git_url: 'https://github.com/acme/shop.git', repo_owner: null, repo_name: null }
+    const { core } = setup({}, { 'GET /projects': () => ({ projects: [storefront, api2, other], total: 3, page: 1, per_page: 100 }) })
+    expect(await core.status()).toMatchObject({ setup: 'project', problem: '2 Temps projects deploy acme/shop. Choose the one for this workspace.' })
+    const view = await core.instances()
+    expect(view.matches.map((m) => m.project.slug)).toEqual(['storefront', 'shop-api'])
+  })
+
+  test('no git branch: no project lookups, no deploy', async () => {
+    const { core, api } = setup({ ctx: { workspaceId: 'ws1', branch: '', terminals: [] } })
+    expect(await core.status()).toMatchObject({ setup: 'workspace' })
+    expect(await core.createEnvironment().then(() => null, (e) => e.message)).toContain('Could not tell which git branch')
+    expect(api.calls.filter((c) => c.method === 'POST')).toEqual([])
   })
 })
 
@@ -337,6 +371,20 @@ describe('actions', () => {
 })
 
 describe('helpers', () => {
+  test('the checkout folder is read from Orca workspace ids', () => {
+    expect(pathFromWorkspaceId('e297af97::/Users/me/orca/workspaces/temps/temps-sandbox')).toBe('/Users/me/orca/workspaces/temps/temps-sandbox')
+    expect(pathFromWorkspaceId('b4e284b4::/Users/me::workspace:4db4526d')).toBe('/Users/me')
+    expect(pathFromWorkspaceId('ws1')).toBeNull()
+    expect(pathFromWorkspaceId(undefined)).toBeNull()
+  })
+
+  test('owner/repo from every remote form', () => {
+    expect(ownerRepo('git@github.com:Acme/Shop.git')).toBe('acme/shop')
+    expect(ownerRepo('https://github.com/acme/shop')).toBe('acme/shop')
+    expect(ownerRepo('ssh://git@gitlab.example.com:2222/group/sub/shop.git')).toBe('sub/shop')
+    expect(ownerRepo('/local/path')).toBeNull()
+  })
+
   test('pickAgent prefers idle agents and skips ones without a terminal', () => {
     expect(pickAgent([{ terminalId: null, state: 'waiting', title: 'x' }, { terminalId: 'a', state: 'working', title: 'y' }])?.terminalId).toBe('a')
     expect(pickAgent([])).toBeNull()
