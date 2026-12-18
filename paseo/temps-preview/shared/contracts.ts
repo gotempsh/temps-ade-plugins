@@ -16,6 +16,22 @@ export type InstanceRecord = z.infer<typeof instanceRecord>
 
 export const projectBinding = z.object({ instanceId: z.string(), projectSlug: z.string().nullable() })
 
+/** Auto-fix for one repository: start an agent when new errors come in. Off unless turned on here. */
+export const autofixRule = z.object({
+  instanceId: z.string(),
+  projectSlug: z.string(),
+  environment: z.enum(['production', 'all']).default('production'),
+  minEvents: z.number().int().min(1).max(1000).default(3),
+  maxPerDay: z.number().int().min(1).max(20).default(3),
+  /** Only errors first seen after this (ms since the epoch). */
+  since: z.number(),
+  /** A checkout of the repository; new worktrees branch off the project's main branch from it. */
+  cwd: z.string(),
+  /** "provider" or "provider/model"; null picks an available one. */
+  provider: z.string().nullable().default(null),
+})
+export type AutofixRuleValue = z.infer<typeof autofixRule>
+
 /**
  * Host-scoped: shared by your clients for this daemon. Several Temps instances, and per repository
  * (keyed by its git remote) which instance and project it uses when that was chosen.
@@ -27,20 +43,21 @@ export const tempsSettings = defineSettings({
   schema: z.object({
     instances: z.array(instanceRecord).default([]),
     bindings: z.record(z.string(), projectBinding).default({}),
+    autofix: z.record(z.string(), autofixRule).default({}),
   }),
   // Version 1 held one server URL and token: it becomes the first instance.
   migrate(values, fromVersion) {
     if (fromVersion !== 1 || !values || typeof values !== 'object') return values
     const v = values as { serverUrl?: string; token?: string }
     const serverUrl = v.serverUrl?.trim()
-    if (!serverUrl || !v.token?.trim()) return { instances: [], bindings: {} }
+    if (!serverUrl || !v.token?.trim()) return { instances: [], bindings: {}, autofix: {} }
     let name = serverUrl
     try {
       name = new URL(serverUrl).host
     } catch {
       /* keep the URL as the name */
     }
-    return { instances: [{ id: 'default', name, serverUrl, email: null, minted: false, token: v.token.trim() }], bindings: {} }
+    return { instances: [{ id: 'default', name, serverUrl, email: null, minted: false, token: v.token.trim() }], bindings: {}, autofix: {} }
   },
 })
 export type TempsSettingsValues = z.infer<typeof tempsSettings.schema>
@@ -269,3 +286,29 @@ export const loginStartRpc = defineRpc({
 })
 export const loginPollRpc = defineRpc({ name: 'temps.login-poll', input: z.object({ loginId: z.string() }), output: loginState })
 export const loginCancelRpc = defineRpc({ name: 'temps.login-cancel', input: z.object({ loginId: z.string() }), output: z.object({ ok: z.literal(true) }) })
+
+const autofixRun = z.object({
+  at: z.number(),
+  key: z.string(),
+  project: z.string(),
+  errors: z.array(z.number()),
+  title: z.string(),
+  ok: z.boolean(),
+  message: z.string(),
+})
+
+/** Auto-fix for the workspace's repository: its rule, and what it did lately. */
+export const autofixRpc = defineRpc({
+  name: 'temps.autofix',
+  input: workspaceInput,
+  output: z.object({
+    repo: z.string().nullable(),
+    rule: autofixRule.nullable(),
+    startedToday: z.number(),
+    handled: z.number(),
+    runs: z.array(autofixRun),
+    /** False until Paseo has been reachable from the plugin once (any panel or agent open does it). */
+    ready: z.boolean(),
+  }),
+})
+export type AutofixView = z.output<typeof autofixRpc.output>

@@ -52,7 +52,8 @@ export function withInstance(values: TempsSettingsValues, record: InstanceRecord
 
 export function withoutInstance(values: TempsSettingsValues, id: string): TempsSettingsValues {
   const bindings = Object.fromEntries(Object.entries(values.bindings).filter(([, b]) => b.instanceId !== id))
-  return { instances: values.instances.filter((i) => i.id !== id), bindings }
+  const autofix = Object.fromEntries(Object.entries(values.autofix).filter(([, r]) => r.instanceId !== id))
+  return { instances: values.instances.filter((i) => i.id !== id), bindings, autofix }
 }
 
 /** Settings plus a read-modify-write `update` against the revision on screen. */

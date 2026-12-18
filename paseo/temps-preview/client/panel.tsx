@@ -12,6 +12,7 @@ import {
   errorMessageRpc,
   errorsRpc,
   agentTaskRpc,
+  autofixRpc,
   fixErrorsRpc,
   overviewRpc,
   instancesRpc,
@@ -22,7 +23,7 @@ import {
   type OverviewView,
   type StatusView,
 } from '../shared/contracts'
-import { BindCard, ConnectCard, SignInWaiting, useSignIn } from './connect'
+import { BindCard, ConnectCard, SignInWaiting, useSignIn, useTempsSettings } from './connect'
 
 const REFRESH_MS = 15_000
 const OVERVIEW_MS = 60_000
@@ -420,6 +421,8 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
                 </Text>
               </View>
 
+              <AutofixCard theme={theme} input={input} view={view} provider={provider} compact onOpen={() => setTab('errors')} />
+
               {o.deployments.length ? (
                 <View style={card}>
                   <View style={styles.row}>
@@ -505,6 +508,7 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
 
           {tab === 'errors' ? (
             <>
+              <AutofixCard theme={theme} input={input} view={view} provider={provider} />
               <View style={styles.row}>
                 <Text style={t(styles.subheading)}>{errors.length ? `${errors.length} open` : 'Open errors'}</Text>
                 {errors.length > 0 ? (
@@ -786,6 +790,173 @@ function Domains(p: { theme: Theme; domains: StatusView['domains']; fallback: st
           <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{all ? 'Fewer domains' : `${p.domains.length - 2} more domains`}</Text>
         </Pressable>
       ) : null}
+    </View>
+  )
+}
+
+/** Auto-fix for this repository: off by default; when on, new errors start an agent by themselves. */
+function AutofixCard(p: {
+  theme: Theme
+  input: { branch: string | null; directory: string | null }
+  view: StatusView
+  provider: string | null
+  compact?: boolean
+  onOpen?(): void
+}) {
+  const c = p.theme.colors
+  const toast = useToast()
+  const load = useRpc(autofixRpc)
+  const { update } = useTempsSettings()
+  const [a, setA] = useState<Awaited<ReturnType<typeof load>> | null>(null)
+  const [saving, setSaving] = useState(false)
+  const reload = useCallback(async () => {
+    try {
+      setA(await load(p.input))
+    } catch {
+      setA(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.input.branch, p.input.directory])
+  useEffect(() => {
+    void reload()
+    const t = setInterval(() => void reload(), 30_000)
+    return () => clearInterval(t)
+  }, [reload])
+
+  if (!a?.repo || !p.view.projectSlug || !p.view.instanceId) return null
+  const repo = a.repo
+  const rule = a.rule
+  const muted = { color: c.foregroundMuted, fontSize: 12 }
+
+  async function save(change: (r: typeof rule) => typeof rule, done: string) {
+    setSaving(true)
+    const ok = await update((v) => {
+      const next = { ...v.autofix }
+      const r = change(next[repo] ?? null)
+      if (r) next[repo] = r
+      else delete next[repo]
+      return { ...v, autofix: next }
+    })
+    setSaving(false)
+    if (ok) toast.show(done, { variant: 'success' })
+    else toast.error('The setting could not be saved. Try again.')
+    void reload()
+  }
+
+  const turnOn = () =>
+    save(
+      () => ({
+        instanceId: p.view.instanceId!,
+        projectSlug: p.view.projectSlug!,
+        environment: 'production',
+        minEvents: 3,
+        maxPerDay: 3,
+        since: Date.now(),
+        cwd: p.input.directory ?? '',
+        provider: p.provider,
+      }),
+      'Auto-fix is on. New errors from now on start an agent.',
+    )
+
+  const summary = rule
+    ? `${rule.environment === 'production' ? 'Production' : 'All environments'} · errors seen ${rule.minEvents}+ times · up to ${rule.maxPerDay} agents a day`
+    : 'Start an agent automatically when a new error shows up in Temps.'
+
+  if (p.compact) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={p.onOpen}
+        style={[styles.quick, { borderColor: rule ? c.accent : c.border, backgroundColor: c.surface1 }]}
+      >
+        <View style={styles.flex}>
+          <Text style={{ color: c.foreground, fontWeight: '600' }}>{rule ? 'Auto-fix is on' : 'Auto-fix new errors'}</Text>
+          <Text style={muted} numberOfLines={2}>
+            {rule ? `${summary} · ${a.startedToday} today` : summary}
+          </Text>
+        </View>
+        <Text style={{ color: c.accent }}>{rule ? 'Settings →' : 'Set up →'}</Text>
+      </Pressable>
+    )
+  }
+
+  return (
+    <View style={[styles.card, { borderColor: rule ? c.accent : c.border, backgroundColor: c.surface1 }]}>
+      <View style={styles.row}>
+        <Text style={{ color: c.foreground, fontSize: 15, fontWeight: '600' }}>Auto-fix new errors</Text>
+        <Pill theme={p.theme} color={rule ? c.statusSuccess : c.foregroundMuted} label={rule ? 'On' : 'Off'} />
+      </View>
+      <Text style={muted}>{summary}</Text>
+      {rule ? (
+        <>
+          <View style={styles.row}>
+            <Text style={muted}>Watch</Text>
+            <Segmented
+              theme={p.theme}
+              small
+              value={rule.environment}
+              options={[
+                { id: 'production', label: 'Production' },
+                { id: 'all', label: 'All' },
+              ]}
+              onChange={(v) => void save((r) => r && { ...r, environment: v as 'production' | 'all' }, 'Saved.')}
+            />
+          </View>
+          <View style={styles.row}>
+            <Text style={muted}>After</Text>
+            <Segmented
+              theme={p.theme}
+              small
+              value={String(rule.minEvents)}
+              options={[
+                { id: '1', label: '1 event' },
+                { id: '3', label: '3' },
+                { id: '10', label: '10' },
+              ]}
+              onChange={(v) => void save((r) => r && { ...r, minEvents: Number(v) }, 'Saved.')}
+            />
+          </View>
+          <View style={styles.row}>
+            <Text style={muted}>Agents a day</Text>
+            <Segmented
+              theme={p.theme}
+              small
+              value={String(rule.maxPerDay)}
+              options={[
+                { id: '1', label: '1' },
+                { id: '3', label: '3' },
+                { id: '10', label: '10' },
+              ]}
+              onChange={(v) => void save((r) => r && { ...r, maxPerDay: Number(v) }, 'Saved.')}
+            />
+          </View>
+          <Text style={muted}>
+            {`Each agent works in a new worktree off the project's main branch, gets the errors' stack traces and the Temps tools, and you get a notification. Errors from before you turned it on are left alone. ${a.startedToday} started today.`}
+          </Text>
+          {!a.ready ? <Text style={muted}>Waiting for Paseo to connect to the plugin; it starts on the next check.</Text> : null}
+          {a.runs.map((r) => (
+            <View key={`${r.at}-${r.errors.join(',')}`} style={styles.listRow}>
+              <View style={[styles.dot, { backgroundColor: r.ok ? c.statusSuccess : c.statusDanger }]} />
+              <View style={styles.flex}>
+                <Text style={{ color: c.foreground }} numberOfLines={1}>
+                  {r.title}
+                </Text>
+                <Text style={muted} numberOfLines={2}>
+                  {`${ago(r.at)} · ${r.ok ? `started in ${r.message}` : r.message}`}
+                </Text>
+              </View>
+            </View>
+          ))}
+          <Btn theme={p.theme} label={saving ? 'Saving…' : 'Turn off'} disabled={saving} onPress={() => void save(() => null, 'Auto-fix is off.')} subtle />
+        </>
+      ) : (
+        <>
+          <Text style={muted}>
+            Watches production for errors first seen from now on, seen 3+ times, and starts at most 3 agents a day, each in a new worktree off the main branch. You can change these after.
+          </Text>
+          <Btn theme={p.theme} label={saving ? 'Turning on…' : 'Turn on auto-fix'} disabled={saving || !p.input.directory} onPress={() => void turnOn()} primary />
+        </>
+      )}
     </View>
   )
 }

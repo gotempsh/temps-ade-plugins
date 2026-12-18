@@ -10,6 +10,12 @@ A right-sidebar panel with the linked Temps project at a glance, like its overvi
   traces**, and **Fix the build** when a deploy failed. Each agent gets a task built from Temps
   data (stack traces, slow pages, failing spans). It is the kind of agent already used in the
   workspace, else Claude. If Orca cannot start one, the task goes to the agent already running
+- **Auto-fix new errors** (off until you turn it on, per repository): every two minutes the plugin
+  checks Temps, and when errors appear that were first seen after you turned it on (in production
+  by default) and have happened at least 3 times, it starts an agent on them in a new worktree off
+  the project's main branch, with their stack traces, and notifies you. At most 3 agents a day by
+  default, up to 5 errors per agent; an error is never handed out twice; a failed start waits 15
+  minutes. Change the environment, the threshold and the daily limit in the Errors tab.
 - Tabs for Traffic (top pages), Speed (vitals per page), Errors (send one to the agent) and
   Traces (failing and slowest), each linking to the page in Temps
 

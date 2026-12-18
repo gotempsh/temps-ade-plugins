@@ -571,6 +571,53 @@ export class TempsService {
     return s.environment?.id ?? null
   }
 
+  /**
+   * New errors for auto-fix: unresolved groups in the rule's environment, first seen after the rule
+   * was turned on, seen at least `minEvents` times and not handled yet. Null when there are none.
+   */
+  async autofixBatch(
+    rule: { instanceId: string; projectSlug: string; environment: 'production' | 'all'; minEvents: number; since: number },
+    handled: ReadonlySet<number>,
+    opts: { limit?: number; tools?: boolean } = {},
+  ): Promise<{ prompt: string; title: string; project: string; baseBranch: string; errors: number[] } | null> {
+    const instance = (await this.deps.store.list()).find((i) => i.id === rule.instanceId)
+    if (!instance) throw new UserError('The Temps instance for auto-fix was removed.')
+    const token = await this.deps.store.getToken(instance.id)
+    if (!token) throw new UserError(`Sign in to ${instance.name} again.`)
+    const client = this.client(instance, token)
+    const project = await client.getProjectBySlug(rule.projectSlug)
+    let env: { id: number; name: string } | undefined
+    if (rule.environment === 'production') {
+      const envs = await client.listEnvironments(project.id)
+      env = envs.find((e) => !e.is_preview && e.branch === project.main_branch) ?? envs.find((e) => e.slug === 'production')
+      if (!env) return null
+    }
+    const page = await client.listErrorGroups(project.id, { environmentId: env?.id, status: 'unresolved', pageSize: 50 })
+    const fresh = page.data
+      .filter((g) => !handled.has(g.id) && (toMillis(g.first_seen) ?? 0) >= rule.since && (g.total_count ?? 0) >= rule.minEvents)
+      .slice(0, opts.limit ?? 5)
+    if (fresh.length === 0) return null
+    const status = await client.getBranchStatus(project.slug, project.main_branch)
+    const details = await Promise.all(
+      fresh.map(async (g) => {
+        const events = await client.listErrorEvents(project.id, g.id, 1).catch(() => null)
+        return formatErrorDetails(g, events?.data[0] ?? null, status.latest?.commit_hash)
+      }),
+    )
+    const where = env ? `the ${env.name} environment` : 'all environments'
+    return {
+      prompt: formatFixTask(status, details, {
+        tools: opts.tools,
+        where,
+        intro: `Temps auto-fix started you because ${fresh.length === 1 ? 'a new error appeared' : `${fresh.length} new errors appeared`} on ${where}. You are on a new branch off ${project.main_branch}; nobody is watching, so work it through and leave the result ready for review.`,
+      }),
+      title: fresh.length === 1 ? `Auto-fix: ${errorHeading(fresh[0]!).slice(0, 60)}` : `Auto-fix ${fresh.length} new Temps errors`,
+      project: project.slug,
+      baseBranch: project.main_branch,
+      errors: fresh.map((g) => g.id),
+    }
+  }
+
   /** The project over the last day, like its overview page in Temps. Parts Temps cannot give are null. */
   async overview(ctx: ServiceContext | null, scope: TempsScope = 'project'): Promise<TempsOverview> {
     const r = await this.require(ctx)

@@ -14,6 +14,10 @@ import {
   type TempsScope,
   type TempsStatusView,
   type TempsTaskKind,
+  AutoFixer,
+  type AutoFixRule,
+  type AutoFixRun,
+  type AutoFixState,
 } from './temps-client/index'
 
 export { UserError, describeApiError } from './temps-client/index'
@@ -43,6 +47,25 @@ export interface AgentInfo {
   agent?: string | null
 }
 
+export interface AutofixTarget {
+  projectId: string | null
+  hostId: string | null
+  workspaceId: string | null
+}
+
+/** A saved auto-fix rule: what to watch, and where its agents start. */
+export type OrcaAutofixRuleValue = Omit<AutoFixRule, 'key'> & AutofixTarget & { agent: string }
+
+/** What the panel shows about auto-fix for the focused workspace's repository. */
+export interface PanelAutofix {
+  repo: string | null
+  rule: OrcaAutofixRuleValue | null
+  startedToday: number
+  runs: AutoFixRun[]
+  /** False when Orca cannot start agents in a new worktree here (no Orca project found). */
+  canStart: boolean
+}
+
 /** Where a new agent starts: a new worktree branched off the checkout, or the workspace itself. */
 export interface LaunchRequest {
   workspace: WorkspaceContext
@@ -69,6 +92,17 @@ export interface CoreHost {
   sendText(terminalId: string, text: string): Promise<boolean>
   /** Starts an agent with a prompt; resolves to where it runs ("a new worktree" or "this workspace"). */
   launchAgent?(request: LaunchRequest): Promise<string>
+  /** Orca's project (and host) of a workspace, so auto-fix can create worktrees in it later. */
+  findTarget?(workspace: WorkspaceContext): Promise<AutofixTarget | null>
+  /** Starts an agent in a new worktree of an Orca project (or, without one, in the workspace). */
+  startInProject?(target: AutofixTarget & { agent: string }, task: { name: string; baseBranch: string; prompt: string }): Promise<string>
+  autofix?: {
+    rules(): Promise<Record<string, OrcaAutofixRuleValue>>
+    saveRules(rules: Record<string, OrcaAutofixRuleValue>): Promise<void>
+    load(): Promise<AutoFixState>
+    save(state: AutoFixState): Promise<void>
+  }
+  notify?(title: string, body: string): Promise<void>
   fetch?: typeof fetch
   now?: () => number
 }
@@ -256,5 +290,96 @@ export class TempsCore {
     const { ctx, workspaceId } = await this.context()
     const agent = await this.requireAgent(workspaceId)
     return this.deliver(agent, await this.service.buildFailureMessage(ctx))
+  }
+
+  // ---- auto-fix ---------------------------------------------------------------
+
+  private fixer: AutoFixer<AutoFixRule & OrcaAutofixRuleValue> | null = null
+
+  private autofixer(): AutoFixer<AutoFixRule & OrcaAutofixRuleValue> | null {
+    const store = this.host.autofix
+    if (!store || !this.host.startInProject) return null
+    this.fixer ??= new AutoFixer<AutoFixRule & OrcaAutofixRuleValue>({
+      service: this.service,
+      load: store.load,
+      save: store.save,
+      now: this.host.now,
+      tools: false,
+      launch: (rule, task) =>
+        this.host.startInProject!(rule, {
+          name: `temps-autofix-${slug(task.title.replace(/^Auto-fix:?\s*/, ''))}-${(this.host.now?.() ?? Date.now()).toString(36).slice(-4)}`,
+          baseBranch: task.baseBranch,
+          prompt: task.prompt,
+        }),
+      notify: async (run) => {
+        await this.host.notify?.(
+          run.ok ? `Temps auto-fix: ${run.project}` : `Temps auto-fix could not run for ${run.project}`,
+          run.ok ? `${run.title}. Started an agent in ${run.message}.` : run.message,
+        ).catch(() => {})
+      },
+    })
+    return this.fixer
+  }
+
+  /** One pass over every rule; the worker calls it on a timer. Never throws. */
+  async autofixTick(): Promise<AutoFixRun[]> {
+    const fixer = this.autofixer()
+    if (!fixer) return []
+    const rules = await this.host.autofix!.rules().catch(() => ({}))
+    return fixer.tick(Object.entries(rules).map(([key, r]) => ({ ...r, key })))
+  }
+
+  async autofix(): Promise<PanelAutofix> {
+    const { ctx } = await this.context()
+    const { repo } = await this.service.instances(ctx)
+    const rules: Record<string, OrcaAutofixRuleValue> = (await this.host.autofix?.rules().catch(() => ({}))) ?? {}
+    const rule = repo ? rules[repo] ?? null : null
+    const summary = repo && this.autofixer() ? await this.autofixer()!.summary(repo) : { startedToday: 0, runs: [] }
+    const w = await this.host.readContext()
+    const target = w ? await this.host.findTarget?.(w).catch(() => null) : null
+    return { repo, rule, startedToday: summary.startedToday, runs: summary.runs, canStart: !!target?.projectId && !!this.autofixer() }
+  }
+
+  /** Turns auto-fix on (from now on), changes its limits, or turns it off, for this repository. */
+  async setAutofix(input: { enabled: boolean; environment?: 'production' | 'all'; minEvents?: number; maxPerDay?: number }): Promise<string> {
+    const store = this.host.autofix
+    if (!store) throw new UserError('This Orca cannot run auto-fix.')
+    const { ctx, workspaceId } = await this.context()
+    const view = await this.service.status(ctx)
+    const { repo } = await this.service.instances(ctx)
+    if (!repo || !view.configured || !view.projectSlug || !view.instanceId) throw new UserError('Link this workspace to a Temps project first.')
+    const rules = await store.rules()
+    if (!input.enabled) {
+      delete rules[repo]
+      await store.saveRules(rules)
+      return 'Auto-fix is off.'
+    }
+    const existing = rules[repo]
+    if (existing) {
+      rules[repo] = {
+        ...existing,
+        environment: input.environment ?? existing.environment,
+        minEvents: input.minEvents ?? existing.minEvents,
+        maxPerDay: input.maxPerDay ?? existing.maxPerDay,
+      }
+      await store.saveRules(rules)
+      return 'Saved.'
+    }
+    const w = await this.host.readContext()
+    const target = w ? await this.host.findTarget?.(w).catch(() => null) : null
+    if (!target?.projectId) throw new UserError('Orca did not say which project this workspace belongs to, so it cannot create worktrees for auto-fix.')
+    const agents = await this.host.listAgents(workspaceId).catch(() => [] as AgentInfo[])
+    rules[repo] = {
+      instanceId: view.instanceId,
+      projectSlug: view.projectSlug,
+      environment: input.environment ?? 'production',
+      minEvents: input.minEvents ?? 3,
+      maxPerDay: input.maxPerDay ?? 3,
+      since: this.host.now?.() ?? Date.now(),
+      ...target,
+      agent: agents.find((a) => a.agent)?.agent ?? 'claude',
+    }
+    await store.saveRules(rules)
+    return 'Auto-fix is on. New errors from now on start an agent.'
   }
 }

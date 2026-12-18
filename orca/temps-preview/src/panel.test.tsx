@@ -346,3 +346,44 @@ test('the worker telling panels something changed refreshes the status', async (
   clean(view)
   await view.unmount()
 })
+
+test('auto-fix: off by default, turned on from the Errors tab, then shows its limits and runs', async () => {
+  let on = false
+  const sets: unknown[] = []
+  const rule = { instanceId: 'a', projectSlug: 'shop', environment: 'production' as const, minEvents: 3, maxPerDay: 3, since: 0, projectId: 'p1', hostId: 'local', workspaceId: 'ws1', agent: 'claude' }
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': ready,
+        'temps.instances': oneInstance,
+        'temps.errors': { errors },
+        'temps.overview': overviewData,
+        'temps.autofix': () => ({
+          repo: 'github.com/acme/shop',
+          rule: on ? rule : null,
+          startedToday: on ? 1 : 0,
+          runs: on ? [{ at: Date.now() - 120_000, key: 'github.com/acme/shop', project: 'shop', errors: [5], title: 'Auto-fix: TypeError: boom', ok: true, message: 'a new worktree (temps-autofix-x)' }] : [],
+          canStart: true,
+        }),
+        'temps.autofix.set': (input) => {
+          sets.push(input)
+          on = input.enabled
+          return { message: on ? 'Auto-fix is on. New errors from now on start an agent.' : 'Auto-fix is off.' }
+        },
+      },
+    }),
+  })
+  assert.ok(view.find({ label: 'Auto-fix new errors' }), 'the overview offers it')
+  await view.press({ label: 'Auto-fix new errors' })
+  assert.ok(view.find({ text: 'Off' }))
+  await view.press({ role: 'button', text: 'Turn on auto-fix' })
+  assert.deepEqual(sets[0], { enabled: true })
+  assert.ok(view.find({ text: 'On' }))
+  assert.ok(view.find({ text: 'Auto-fix: TypeError: boom' }))
+  await view.select({ label: 'Start after an error is seen' }, '10')
+  assert.deepEqual(sets[1], { enabled: true, minEvents: 10 })
+  await view.press({ role: 'button', text: 'Turn off' })
+  assert.deepEqual(sets[2], { enabled: false })
+  clean(view)
+  await view.unmount()
+})

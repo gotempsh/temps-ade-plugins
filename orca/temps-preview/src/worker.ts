@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { TempsCore, UserError, describeApiError, type CoreHost, type WorkspaceContext } from './core'
-import type { InstanceStore, ProjectBinding, TempsInstance } from './temps-client/index'
+import { TempsCore, UserError, describeApiError, type CoreHost, type OrcaAutofixRuleValue, type WorkspaceContext } from './core'
+import { AUTOFIX_INTERVAL_MS, emptyAutoFixState, type InstanceStore, type ProjectBinding, type TempsInstance } from './temps-client/index'
 import './protocol'
 
 /** Instances and per-repository choices in the plugin's storage; tokens in Orca's encrypted secrets. */
@@ -122,6 +122,35 @@ export function orcaHost(orca: OrcaWorkerApi): CoreHost {
       await orca.host.call('agent.launch', { workspaceId, agent, prompt })
       return 'this workspace'
     },
+    async findTarget(workspace) {
+      const found = await findWorkspace(orca, workspace)
+      return found ? { projectId: found.projectId ?? null, hostId: found.hostId ?? null, workspaceId: workspace.workspaceId ?? found.id ?? null } : null
+    },
+    async startInProject(target, task) {
+      if (target.projectId) {
+        await orca.host.call('workspace.create', {
+          projectId: target.projectId,
+          ...(target.hostId ? { hostId: target.hostId } : {}),
+          name: task.name,
+          baseBranch: task.baseBranch,
+          agent: target.agent,
+          prompt: task.prompt,
+        })
+        return `a new worktree (${task.name})`
+      }
+      if (!target.workspaceId) throw new Error('no Orca project or workspace to start the agent in')
+      await orca.host.call('agent.launch', { workspaceId: target.workspaceId, agent: target.agent, prompt: task.prompt })
+      return 'its workspace'
+    },
+    autofix: {
+      rules: async () => ((await orca.storage.get('autofix.rules')) ?? {}) as unknown as Record<string, OrcaAutofixRuleValue>,
+      saveRules: (rules) => orca.storage.set('autofix.rules', rules as unknown as never),
+      load: async () => ({ ...emptyAutoFixState(), ...(((await orca.storage.get('autofix.state')) ?? {}) as object) }),
+      save: (state) => orca.storage.set('autofix.state', state as unknown as never),
+    },
+    async notify(title, body) {
+      await orca.host.call('notifications.show', { title, body })
+    },
     async sendText(terminalId, text) {
       const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text, enter: false })
       return accepted
@@ -138,6 +167,13 @@ function guard<T>(orca: OrcaWorkerApi, fn: () => Promise<T>): Promise<T> {
   })
 }
 
+const timers: ReturnType<typeof setTimeout>[] = []
+
+/** Orca awaits this when it stops the worker: stop auto-fix's timers. */
+export function deactivate(): void {
+  for (const t of timers.splice(0)) clearTimeout(t)
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   const core = new TempsCore(orcaHost(orca))
   const changed = (reason: string) => orca.panels.post('temps.changed', { reason })
@@ -146,6 +182,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('temps.errors', (input) => guard(orca, async () => ({ errors: await core.errors(input?.scope) })))
   orca.panels.handle('temps.overview', ({ scope }) => guard(orca, () => core.overview(scope)))
   orca.panels.handle('temps.sendTask', ({ kind, scope }) => guard(orca, async () => ({ message: await core.sendTask(kind, scope) })))
+  orca.panels.handle('temps.autofix', () => guard(orca, () => core.autofix()))
+  orca.panels.handle('temps.autofix.set', (input) =>
+    guard(orca, async () => {
+      const message = await core.setAutofix(input)
+      changed('autofix')
+      return { message }
+    }),
+  )
+  // Auto-fix checks Temps every two minutes for the repositories that have it on.
+  timers.push(setTimeout(() => void core.autofixTick().catch(() => {}), 30_000))
+  timers.push(setInterval(() => void core.autofixTick().catch(() => {}), AUTOFIX_INTERVAL_MS))
   orca.panels.handle('temps.startTask', ({ kind, scope, worktree }) =>
     guard(orca, async () => ({ message: await core.startTask(kind, scope, worktree) })),
   )

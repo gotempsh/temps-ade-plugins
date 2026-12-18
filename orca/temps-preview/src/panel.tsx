@@ -34,7 +34,7 @@ import {
   type PanelContext,
   type Tone,
 } from 'orca'
-import type { PanelLoginState } from './core'
+import type { PanelAutofix, PanelLoginState } from './core'
 import './protocol'
 import type { TempsErrorItem, TempsInstancesView, TempsOverview, TempsPhase, TempsProjectItem, TempsProjectPage, TempsScope, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './temps-client/view'
 
@@ -51,6 +51,7 @@ const tab = atom<Tab>('overview')
 const scope = atom<TempsScope>('project')
 const overview = atom<TempsOverview | null>(null)
 const overviewError = atom<string | null>(null)
+const autofix = atom<PanelAutofix | null>(null)
 /** Quick actions start their agent in a new worktree unless switched off. */
 const inWorktree = atom(true)
 const instances = atom<TempsInstancesView | null>(null)
@@ -146,7 +147,16 @@ async function refresh(): Promise<void> {
 
 /** Only the latest request may fill the overview, so switching scope never shows an older answer. */
 let overviewRequest = 0
+async function loadAutofix(): Promise<void> {
+  try {
+    set(autofix, await plugin.request('temps.autofix'))
+  } catch {
+    set(autofix, null)
+  }
+}
+
 async function loadOverview(): Promise<void> {
+  void loadAutofix()
   const id = ++overviewRequest
   try {
     const o = await plugin.request('temps.overview', { scope: read(scope) })
@@ -895,6 +905,7 @@ function OverviewTab({ o }: { o: TempsOverview }) {
           />
         </List>
         <WorktreeSwitch />
+        <Autofix compact />
       </Stack>
 
       {o.deployments.length ? (
@@ -918,6 +929,101 @@ function OverviewTab({ o }: { o: TempsOverview }) {
         </Stack>
       ) : null}
     </Stack>
+  )
+}
+
+/** Auto-fix for this repository: off by default; when on, new errors start an agent by themselves. */
+function Autofix({ compact }: { compact?: boolean }) {
+  const a = read(autofix)
+  const working = read(busy)
+  if (!a?.repo) return null
+  const r = a.rule
+  const summary = r
+    ? `${r.environment === 'production' ? 'Production' : 'All environments'} · errors seen ${r.minEvents}+ times · up to ${r.maxPerDay} agents a day · ${a.startedToday} today`
+    : 'Start an agent by itself when a new error shows up in Temps'
+  const setRule = (input: { enabled: boolean; environment?: 'production' | 'all'; minEvents?: number; maxPerDay?: number }, name = 'autofix') =>
+    act(name, async () => {
+      const out = await plugin.request('temps.autofix.set', input)
+      await loadAutofix()
+      return out
+    })
+  if (compact) {
+    return (
+      <List label="Auto-fix">
+        <ListItem icon="zap" title={r ? 'Auto-fix is on' : 'Auto-fix new errors'} description={summary} onPress={() => set(tab, 'errors')} />
+      </List>
+    )
+  }
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Text weight="semibold">Auto-fix new errors</Text>
+          <Badge tone={r ? 'success' : 'neutral'}>{r ? 'On' : 'Off'}</Badge>
+        </Row>
+        <Text muted size="xs">
+          {r
+            ? `${summary}. Each agent (${r.agent}) works in a new worktree off the main branch with the errors' stack traces. Errors from before you turned it on are left alone.`
+            : 'Watches production for errors first seen from now on and seen 3+ times, and starts at most 3 agents a day, each in a new worktree off the main branch. You can change these after.'}
+        </Text>
+        {r ? (
+          <>
+            <Select
+              label="Watch"
+              value={r.environment}
+              options={[
+                { value: 'production', label: 'Production' },
+                { value: 'all', label: 'All environments' },
+              ]}
+              onChange={(v) => setRule({ enabled: true, environment: v as 'production' | 'all' })}
+            />
+            <Select
+              label="Start after an error is seen"
+              value={String(r.minEvents)}
+              options={[1, 3, 10, 50].map((n) => ({ value: String(n), label: n === 1 ? 'once' : `${n} times` }))}
+              onChange={(v) => setRule({ enabled: true, minEvents: Number(v) })}
+            />
+            <Select
+              label="Agents a day, at most"
+              value={String(r.maxPerDay)}
+              options={[1, 3, 5, 10].map((n) => ({ value: String(n), label: String(n) }))}
+              onChange={(v) => setRule({ enabled: true, maxPerDay: Number(v) })}
+            />
+            {a.runs.length ? (
+              <Stack gap="xs">
+                {a.runs.map((run) => (
+                  <Stack key={`${run.at}-${run.errors.join(',')}`} gap="none">
+                    <Row gap="xs" align="center">
+                      <Badge tone={run.ok ? 'success' : 'danger'}>{run.ok ? 'Started' : 'Failed'}</Badge>
+                      <Text size="sm" truncate>
+                        {run.title}
+                      </Text>
+                    </Row>
+                    <Text muted size="xs">{`${ago(run.at)} · ${run.ok ? `in ${run.message}` : run.message}`}</Text>
+                  </Stack>
+                ))}
+              </Stack>
+            ) : null}
+            <Row>
+              <Button variant="ghost" size="sm" disabled={working !== null} onPress={() => setRule({ enabled: false })}>
+                Turn off
+              </Button>
+            </Row>
+          </>
+        ) : (
+          <Row>
+            <Button icon="zap" size="sm" disabled={working !== null || !a.canStart} onPress={() => setRule({ enabled: true })}>
+              {working === 'autofix' ? 'Turning on…' : 'Turn on auto-fix'}
+            </Button>
+          </Row>
+        )}
+        {!r && !a.canStart ? (
+          <Text muted size="xs">
+            Orca did not say which project this workspace belongs to, so auto-fix cannot create worktrees here.
+          </Text>
+        ) : null}
+      </Stack>
+    </Card>
   )
 }
 
@@ -998,6 +1104,7 @@ function ErrorsTab({ s, o }: { s: TempsStatusView; o: TempsOverview | null }) {
   const canSend = s.agentCount > 0 && read(busy) === null
   return (
     <Stack gap="sm">
+      <Autofix />
       {list.length === 0 ? (
         <Text muted size="sm">{`No open errors on ${read(scope) === 'branch' ? 'this branch' : 'any environment'}.`}</Text>
       ) : (

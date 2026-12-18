@@ -95,7 +95,7 @@ export interface AgentLauncher {
   workspaces: { create(options: Record<string, unknown>): Promise<{ id: string }> }
 }
 
-function slugify(text: string): string {
+export function slugify(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'errors'
 }
 

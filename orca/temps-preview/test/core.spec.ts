@@ -478,3 +478,64 @@ describe('quick actions start agents', () => {
     await expect(core.startTask('errors', 'branch', true)).rejects.toThrow('Orca could not start an agent: unknown_method')
   })
 })
+
+describe('auto-fix', () => {
+  const NOW = 1_765_000_000_000
+  const routes = {
+    ...base,
+    'GET /projects': () => ({ projects: [{ ...project, repo_owner: 'acme', repo_name: 'shop' }], total: 1, page: 1, per_page: 100 }),
+    ...deploys(deployment({ status: 'completed' })),
+    'GET /projects/7/error-groups': () => ({
+      data: [{ id: 5, project_id: 7, title: 'boom', error_type: 'TypeError', status: 'unresolved', total_count: 4, first_seen: new Date(NOW + 1000).toISOString(), last_seen: 'b' }],
+      pagination: { page: 1, page_size: 50, total_count: 1, total_pages: 1 },
+    }),
+    'GET /projects/7/error-groups/5/events': () => ({ data: [], pagination: { page: 1, page_size: 1, total_count: 0, total_pages: 0 } }),
+  }
+
+  function withAutofix() {
+    const env = setup({ agents: [{ terminalId: 't1', state: 'waiting', title: 'Codex', agent: 'codex' }] }, {
+      ...routes,
+      'GET /projects/7/environments': () => [{ ...previewEnv, id: 1, is_preview: false, branch: 'main', slug: 'production', name: 'Production' }, previewEnv],
+    })
+    let rules: Record<string, unknown> = {}
+    let state: unknown = {}
+    const started: unknown[] = []
+    const notes: string[] = []
+    let now = NOW
+    env.host.now = () => now
+    env.host.findTarget = async () => ({ projectId: 'p1', hostId: 'local', workspaceId: 'ws1' })
+    env.host.startInProject = async (target, task) => (started.push({ target, task }), `a new worktree (${task.name})`)
+    env.host.notify = async (title, body) => void notes.push(`${title}: ${body}`)
+    env.host.autofix = {
+      rules: async () => structuredClone(rules) as never,
+      saveRules: async (r) => void (rules = r),
+      load: async () => structuredClone(state) as never,
+      save: async (s) => void (state = s),
+    }
+    return { ...env, started, notes, rules: () => rules, advance: (ms: number) => (now += ms) }
+  }
+
+  test('turning it on remembers the project, the agent kind and the moment; new errors then start an agent', async () => {
+    const { core, started, notes, rules } = withAutofix()
+    expect(await core.setAutofix({ enabled: true })).toContain('Auto-fix is on')
+    expect(rules()['github.com/acme/shop']).toMatchObject({ projectSlug: 'shop', projectId: 'p1', agent: 'codex', since: NOW, minEvents: 3, environment: 'production' })
+    const [run] = await core.autofixTick()
+    expect(run).toMatchObject({ ok: true, errors: [5] })
+    expect(started[0]).toMatchObject({ target: { projectId: 'p1', agent: 'codex' }, task: { baseBranch: 'main' } })
+    expect((started[0] as { task: { prompt: string } }).task.prompt).not.toContain('temps_')
+    expect(notes[0]).toContain('Temps auto-fix: shop')
+    const view = await core.autofix()
+    expect(view).toMatchObject({ repo: 'github.com/acme/shop', startedToday: 1, canStart: true })
+    expect(await core.autofixTick()).toEqual([])
+  })
+
+  test('limits change in place, and turning it off stops it', async () => {
+    const { core, rules } = withAutofix()
+    await core.setAutofix({ enabled: true })
+    await core.setAutofix({ enabled: true, minEvents: 10, environment: 'all' })
+    expect(rules()['github.com/acme/shop']).toMatchObject({ minEvents: 10, environment: 'all', since: NOW })
+    expect(await core.autofixTick()).toEqual([])
+    expect(await core.setAutofix({ enabled: false })).toBe('Auto-fix is off.')
+    expect(rules()).toEqual({})
+  })
+})

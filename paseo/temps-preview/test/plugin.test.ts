@@ -3,8 +3,11 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { createHandlers, type AgentLauncher } from '../server/handlers'
 import { tempsAgentTools } from '../server/agent-tools'
+import { createAutofix } from '../server/autofix'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { agentTaskRpc, errorItem, fixErrorsRpc, instancesView, overviewView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
-import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
+import { deployment, fakeFetch, previewEnv, prodEnv, project } from '../../../packages/temps-client/test/fixtures'
 
 const root = join(import.meta.dir, '..')
 
@@ -12,7 +15,7 @@ function handlers(settings: Partial<TempsSettingsValues> | null, routes: Paramet
   const api = fakeFetch(routes)
   const h = createHandlers({
     gitBranch: async () => branchOnDisk,
-    readSettings: async () => (settings ? { values: { instances: [], bindings: {}, ...settings }, revision: 'r1' } : null),
+    readSettings: async () => (settings ? { values: { instances: [], bindings: {}, autofix: {}, ...settings }, revision: 'r1' } : null),
     gitRemote: async () => 'https://github.com/acme/shop.git',
     fetch: api.fetch,
     now: () => 5,
@@ -127,7 +130,7 @@ describe('server handlers', () => {
 
 describe('settings', () => {
   test('defaults fill an empty document', () => {
-    expect(tempsSettings.schema.parse({})).toEqual({ instances: [], bindings: {} })
+    expect(tempsSettings.schema.parse({})).toEqual({ instances: [], bindings: {}, autofix: {} })
     expect(tempsSettings.scope).toBe('host')
   })
 
@@ -136,8 +139,9 @@ describe('settings', () => {
     expect(tempsSettings.schema.parse(v2)).toEqual({
       instances: [{ id: 'default', name: 'temps.test', serverUrl: 'https://temps.test', email: null, minted: false, token: 'tk_old' }],
       bindings: {},
+      autofix: {},
     })
-    expect(await tempsSettings.migrate!({ serverUrl: '', token: '' }, 1)).toEqual({ instances: [], bindings: {} })
+    expect(await tempsSettings.migrate!({ serverUrl: '', token: '' }, 1)).toEqual({ instances: [], bindings: {}, autofix: {} })
   })
 })
 
@@ -438,5 +442,58 @@ describe('quick actions', () => {
     const { h } = handlers(ok, { ...insightRoutes, 'GET /performance/metrics': () => ({}), 'GET /performance/page-metrics': () => ({ groups: [], total_events: 0 }) })
     const err = await h.agentTask({ ...ws, kind: 'speed', scope: 'project', provider: 'claude', worktree: true }, launcher().paseo).then(() => null, (e: Error) => e)
     expect(err?.message).toBe('Temps has no page speed data for the last day yet.')
+  })
+})
+
+describe('auto-fix', () => {
+  const NOW = Date.parse('2026-12-18T12:00:00Z')
+  const rule = { instanceId: 'a', projectSlug: 'shop', environment: 'production' as const, minEvents: 1, maxPerDay: 3, since: NOW - 60_000, cwd: '/repo', provider: null }
+  const routes = {
+    'GET /projects/by-slug/shop': () => project,
+    'GET /projects/7/environments': () => [prodEnv, previewEnv],
+    'GET /projects/7/deployments': () => ({ deployments: [deployment({ id: 100, environment_id: 1, status: 'completed', branch: 'main' })], total: 1, page: 1, per_page: 5 }),
+    'GET /projects/7/error-groups': () => ({
+      data: [{ id: 9, project_id: 7, title: 'boom', error_type: 'TypeError', status: 'unresolved', total_count: 2, first_seen: new Date(NOW).toISOString(), last_seen: 'b' }],
+      pagination: { page: 1, page_size: 50, total_count: 1, total_pages: 1 },
+    }),
+    'GET /projects/7/error-groups/9/events': () => ({ data: [], pagination: { page: 1, page_size: 1, total_count: 0, total_pages: 0 } }),
+  }
+
+  test('a rule in the settings starts an agent in a new worktree off main and notifies', async () => {
+    const settings = { ...ok, autofix: { 'github.com/acme/shop': rule } }
+    const { h } = handlers(settings, routes)
+    const { paseo, calls } = launcher()
+    const notes: unknown[] = []
+    let api: typeof paseo | null = null
+    const af = createAutofix({
+      service: h.service,
+      readSettings: async () => ({ values: { instances: [], bindings: {}, ...settings } }),
+      paseo: () => api,
+      notify: async (run, ws) => void notes.push({ ok: run.ok, ws }),
+      stateFile: `${mkdtempSync(join(tmpdir(), 'temps-af-'))}/state.json`,
+      now: () => NOW,
+    })
+    // Before Paseo was seen, the start fails and is recorded; it is retried later.
+    expect((await af.tick())[0]).toMatchObject({ ok: false })
+    api = paseo
+    const later = createAutofix({
+      service: h.service,
+      readSettings: async () => ({ values: { instances: [], bindings: {}, ...settings } }),
+      paseo: () => api,
+      notify: async (run, ws) => void notes.push({ ok: run.ok, ws }),
+      stateFile: `${mkdtempSync(join(tmpdir(), 'temps-af-'))}/state.json`,
+      now: () => NOW,
+    })
+    const [run] = await later.tick()
+    expect(run).toMatchObject({ ok: true, errors: [9] })
+    const { options } = calls[0]!
+    expect(options.source).toMatchObject({ kind: 'worktree', cwd: '/repo', action: 'branch-off', baseBranch: 'main' })
+    expect(options.source.branchName).toMatch(/^temps-autofix\/typeerror-boom-/)
+    expect(options.agent.labels).toMatchObject({ 'temps.autofix': 'true', 'temps.errors': '9' })
+    expect(notes.at(-1)).toEqual({ ok: true, ws: 'ws1' })
+    const view = await later.view('github.com/acme/shop')
+    expect(view).toMatchObject({ startedToday: 1, handled: 1, ready: true, rule: { projectSlug: 'shop' } })
+    expect(view.runs[0]!.title).toBe('Auto-fix: TypeError: boom')
+    expect(await later.tick()).toEqual([])
   })
 })

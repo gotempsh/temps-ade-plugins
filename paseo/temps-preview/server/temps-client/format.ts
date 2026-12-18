@@ -53,9 +53,10 @@ export function formatErrorForAgent(status: BranchStatus, group: ErrorGroup, eve
 }
 
 /** A task for a new agent: fix several errors, one commit per root cause, and check with Temps tools. */
-export function formatFixTask(status: BranchStatus, details: string[], opts: { tools?: boolean; where?: string } = {}): string {
+export function formatFixTask(status: BranchStatus, details: string[], opts: { tools?: boolean; where?: string; intro?: string } = {}): string {
   const where = opts.where ?? `branch \`${status.branch}\`${status.url ? `, ${status.url}` : ""}`;
   return [
+    ...(opts.intro ? [opts.intro, ""] : []),
     `These ${details.length === 1 ? "error is" : `${details.length} errors are`} happening on ${status.project.name}` +
       ` (${where}), as reported by Temps.`,
     "",

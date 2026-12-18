@@ -6,3 +6,4 @@ export * from "./view";
 export * from "./service";
 export * from "./auth";
 export * from "./instances";
+export * from "./autofix";
