@@ -315,3 +315,13 @@ describe('domains', () => {
     ])
   })
 })
+
+describe('project timestamps', () => {
+  test('a server sending last_deployment as a date string still satisfies the schemas', async () => {
+    const listed = { ...project, repo_owner: 'acme', repo_name: 'shop', last_deployment: '2026-12-17T10:00:00Z' }
+    const { h } = handlers(ok, { ...routes, 'GET /projects': () => ({ projects: [listed], total: 1, page: 1, per_page: 100 }) })
+    const out = await h.instances(ws)
+    expect(instancesView.parse(out)).toEqual(out)
+    expect(out.matches[0]!.project.lastDeployedAt).toBe(Date.parse('2026-12-17T10:00:00Z'))
+  })
+})

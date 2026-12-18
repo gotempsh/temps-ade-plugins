@@ -47,6 +47,14 @@ const MISS_TTL_MS = 5 * 60_000
 const PROJECTS_TTL_MS = 5 * 60_000
 
 /** "owner/repo", lowercased, from any remote or clone URL form; null when it has no owner. */
+/** A timestamp from Temps as epoch milliseconds: servers send ms, seconds, numeric strings or ISO dates. */
+export function toMillis(v: unknown): number | null {
+  if (v == null || v === '') return null
+  const n = typeof v === 'number' ? v : /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : Date.parse(String(v))
+  if (!Number.isFinite(n) || n <= 0) return null
+  return n < 1e11 ? n * 1000 : n
+}
+
 export function ownerRepo(remote: string | null | undefined): string | null {
   // A local path remote ("/srv/git/shop", "../shop") names no hosted repository.
   if (!remote || /^(\/|\.|file:)/.test(remote.trim())) return null
@@ -66,7 +74,7 @@ export function projectItem(p: Project): TempsProjectItem {
     name: p.name,
     preset: p.preset ? p.preset.toLowerCase().replace(/[^a-z0-9]/g, '') || null : null,
     repo: p.repo_owner && p.repo_name ? `${p.repo_owner}/${p.repo_name}` : null,
-    lastDeployedAt: p.last_deployment ?? null,
+    lastDeployedAt: toMillis(p.last_deployment),
   }
 }
 

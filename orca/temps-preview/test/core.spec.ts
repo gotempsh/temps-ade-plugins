@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { TempsCore, asPaste, pickAgent, type AgentInfo, type CoreHost } from '../src/core'
 import { pathFromWorkspaceId } from '../src/worker'
-import { ownerRepo } from '../src/temps-client/service'
+import { ownerRepo, toMillis } from '../src/temps-client/service'
 import { memoryStore, type ProjectBinding, type TempsInstance } from '../src/temps-client/index'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
@@ -402,5 +402,16 @@ describe('vendored client', () => {
     for (const f of readdirSync(src)) {
       expect(readFileSync(join(import.meta.dir, '../src/temps-client', f), 'utf8')).toBe(readFileSync(join(src, f), 'utf8'))
     }
+  })
+})
+
+describe('toMillis', () => {
+  test('accepts every timestamp shape a Temps server sends', () => {
+    expect(toMillis(1_765_000_000_000)).toBe(1_765_000_000_000)
+    expect(toMillis(1_765_000_000)).toBe(1_765_000_000_000)
+    expect(toMillis('1765000000000')).toBe(1_765_000_000_000)
+    expect(toMillis('2026-12-17T10:00:00Z')).toBe(Date.parse('2026-12-17T10:00:00Z'))
+    expect(toMillis('2026-12-17 10:00:00.123+00')).not.toBeNull()
+    for (const v of [null, undefined, '', 'never', 0]) expect(toMillis(v)).toBeNull()
   })
 })

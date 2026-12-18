@@ -16,7 +16,8 @@ export interface Project {
   /** Framework preset, e.g. "nextjs" or "dockerfile". */
   preset?: string | null;
   /** Last deployment time, milliseconds since the epoch. */
-  last_deployment?: number | null;
+  /** Documented as epoch ms; some servers send an ISO string. */
+  last_deployment?: number | string | null;
 }
 
 export interface CustomDomain {
