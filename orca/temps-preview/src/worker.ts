@@ -47,7 +47,10 @@ export function pathFromWorkspaceId(id: string | undefined): string | null {
 const loggedMisses = new Set<string>()
 
 /** The focused workspace's checkout: Orca's list entry when it has one, else the folder in its id. */
-export async function findWorkspace(orca: OrcaWorkerApi, current: WorkspaceContext): Promise<{ path: string; branch: string } | null> {
+export async function findWorkspace(
+  orca: OrcaWorkerApi,
+  current: WorkspaceContext,
+): Promise<{ path: string; branch: string; id?: string; projectId?: string | null; hostId?: string | null } | null> {
   const idPath = pathFromWorkspaceId(current.workspaceId)
   const { workspaces, truncated } = await orca.host.call('workspace.list')
   const named = workspaces.filter((w) => w.name === current.displayName && (!current.branch || w.branch === current.branch))
@@ -59,7 +62,7 @@ export async function findWorkspace(orca: OrcaWorkerApi, current: WorkspaceConte
     // Several workspaces share the name (say "main" in two repositories): the one Orca shows as active.
     active(named) ??
     (named.length === 0 ? active(workspaces.filter((w) => !current.branch || w.branch === current.branch)) : undefined)
-  if (match) return { path: match.path, branch: match.branch ?? '' }
+  if (match) return { path: match.path, branch: match.branch ?? '', id: match.id, projectId: match.projectId ?? null, hostId: match.hostId }
   if (idPath && existsSync(idPath)) return { path: idPath, branch: '' }
   const id = current.workspaceId ?? current.displayName ?? '?'
   if (!loggedMisses.has(id)) {
@@ -101,6 +104,24 @@ export function orcaHost(orca: OrcaWorkerApi): CoreHost {
       const { agents } = await orca.host.call('agents.list', workspaceId ? { workspaceId } : {})
       return agents
     },
+    async launchAgent({ workspace, agent, prompt, worktree }) {
+      const found = await findWorkspace(orca, workspace)
+      if (worktree && found?.projectId) {
+        await orca.host.call('workspace.create', {
+          projectId: found.projectId,
+          ...(found.hostId ? { hostId: found.hostId } : {}),
+          name: worktree.name,
+          baseBranch: worktree.baseBranch,
+          agent,
+          prompt,
+        })
+        return `a new worktree (${worktree.name})`
+      }
+      const workspaceId = workspace.workspaceId ?? found?.id
+      if (!workspaceId) throw new Error('Orca did not say which workspace this is.')
+      await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+      return 'this workspace'
+    },
     async sendText(terminalId, text) {
       const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text, enter: false })
       return accepted
@@ -125,6 +146,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('temps.errors', (input) => guard(orca, async () => ({ errors: await core.errors(input?.scope) })))
   orca.panels.handle('temps.overview', ({ scope }) => guard(orca, () => core.overview(scope)))
   orca.panels.handle('temps.sendTask', ({ kind, scope }) => guard(orca, async () => ({ message: await core.sendTask(kind, scope) })))
+  orca.panels.handle('temps.startTask', ({ kind, scope, worktree }) =>
+    guard(orca, async () => ({ message: await core.startTask(kind, scope, worktree) })),
+  )
   orca.panels.handle('temps.instances', () => guard(orca, () => core.instances()))
   orca.panels.handle('temps.addInstance', (input) =>
     guard(orca, async () => {

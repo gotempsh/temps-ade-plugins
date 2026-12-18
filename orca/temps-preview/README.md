@@ -5,9 +5,11 @@ A right-sidebar panel with the linked Temps project at a glance, like its overvi
 - This branch: deploy status, commit, domains (custom first), **Deploy** and **Roll back**
 - Last 24 hours, for the whole project or only this branch: visitors, page speed (Core Web
   Vitals at p75, rated), open errors, traces, and recent deployments
-- Quick actions that hand work to the workspace's agent: **Fix open errors**, **Speed up the
-  slowest pages**, **Investigate failing traces**, and **Fix the build** when a deploy failed.
-  Each pastes a task built from Temps data (stack traces, slow pages, failing spans)
+- Quick actions that start a new agent (in a new worktree branched off this one, unless you
+  switch that off): **Fix open errors**, **Speed up the slowest pages**, **Investigate failing
+  traces**, and **Fix the build** when a deploy failed. Each agent gets a task built from Temps
+  data (stack traces, slow pages, failing spans). It is the kind of agent already used in the
+  workspace, else Claude. If Orca cannot start one, the task goes to the agent already running
 - Tabs for Traffic (top pages), Speed (vitals per page), Errors (send one to the agent) and
   Traces (failing and slowest), each linking to the page in Temps
 

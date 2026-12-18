@@ -20,6 +20,8 @@ declare module 'orca' {
     'temps.overview': { input: { scope: TempsScope }; output: TempsOverview }
     /** Pastes a task built from Temps data (fix errors, speed up pages, look into traces, fix the build) into the agent. */
     'temps.sendTask': { input: { kind: TempsTaskKind; scope: TempsScope }; output: { message: string } }
+    /** Starts a new agent (in a new worktree, or in this workspace) on a task built from Temps data. */
+    'temps.startTask': { input: { kind: TempsTaskKind; scope: TempsScope; worktree: boolean }; output: { message: string } }
     'temps.sendError': { input: { groupId: number }; output: { message: string } }
     'temps.sendBuildFailure': { output: { message: string } }
   }

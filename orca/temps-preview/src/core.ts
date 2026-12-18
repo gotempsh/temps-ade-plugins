@@ -39,6 +39,17 @@ export interface AgentInfo {
   terminalId: string | null
   state: 'working' | 'blocked' | 'waiting' | 'done'
   title: string | null
+  /** Orca's agent id ("claude", "codex"), used to start another of the same kind. */
+  agent?: string | null
+}
+
+/** Where a new agent starts: a new worktree branched off the checkout, or the workspace itself. */
+export interface LaunchRequest {
+  workspace: WorkspaceContext
+  agent: string
+  prompt: string
+  /** Set for a new worktree: its name and the branch it starts from. */
+  worktree: { name: string; baseBranch: string } | null
 }
 
 /** Everything the core needs from Orca. src/worker.ts implements it. */
@@ -56,6 +67,8 @@ export interface CoreHost {
   gitRemote(path: string): Promise<string | null>
   listAgents(workspaceId: string | undefined): Promise<AgentInfo[]>
   sendText(terminalId: string, text: string): Promise<boolean>
+  /** Starts an agent with a prompt; resolves to where it runs ("a new worktree" or "this workspace"). */
+  launchAgent?(request: LaunchRequest): Promise<string>
   fetch?: typeof fetch
   now?: () => number
 }
@@ -73,6 +86,17 @@ export function pickAgent(agents: AgentInfo[]): Deliverable | null {
   const rank = { waiting: 0, done: 1, blocked: 2, working: 3 } as const
   const usable = agents.filter((a): a is Deliverable => !!a.terminalId)
   return usable.sort((a, b) => rank[a.state] - rank[b.state])[0] ?? null
+}
+
+const TASK_GOAL: Record<TempsTaskKind, string> = {
+  errors: 'fix the open errors',
+  speed: 'speed up the slowest pages',
+  traces: 'look into failing and slow traces',
+  build: 'fix the build',
+}
+
+function slug(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'task'
 }
 
 export class TempsCore {
@@ -175,6 +199,38 @@ export class TempsCore {
     const agent = await this.requireAgent(workspaceId)
     const task = await this.service.task(ctx, kind, { scope, tools: false })
     return this.deliver(agent, task.prompt)
+  }
+
+  /**
+   * A quick action that starts a new agent on the task, in a new worktree branched off this one
+   * (or in this workspace). The agent is the kind already used here, else Claude. When Orca cannot
+   * start one, the task goes to the agent already running instead.
+   */
+  async startTask(kind: TempsTaskKind, scope: TempsScope, worktree: boolean): Promise<string> {
+    const w = await this.host.readContext()
+    const { ctx, workspaceId } = await this.context()
+    if (!w || !ctx?.branch) throw new UserError('Open a workspace on a git branch first.')
+    const task = await this.service.task(ctx, kind, { scope, tools: false })
+    const agents = await this.host.listAgents(workspaceId).catch(() => [] as AgentInfo[])
+    const agent = agents.find((a) => a.agent)?.agent ?? 'claude'
+    if (this.host.launchAgent) {
+      try {
+        const name = `temps-fix-${slug(task.title.replace(/^Fix:?\s*/, ''))}-${Date.now().toString(36).slice(-4)}`
+        const where = await this.host.launchAgent({
+          workspace: w,
+          agent,
+          prompt: task.prompt,
+          worktree: worktree ? { name, baseBranch: ctx.branch } : null,
+        })
+        return `Started ${agent} in ${where} to ${TASK_GOAL[kind]}.`
+      } catch (e) {
+        const existing = pickAgent(agents)
+        if (!existing) throw e instanceof UserError ? e : new UserError(`Orca could not start an agent: ${(e as Error).message}`)
+      }
+    }
+    const existing = pickAgent(agents)
+    if (!existing) throw new UserError('No agent is running in this workspace. Start one, then try again.')
+    return this.deliver(existing, task.prompt)
   }
 
   /** Checked before any Temps call, so "no agent" is reported instead of an unrelated API error. */

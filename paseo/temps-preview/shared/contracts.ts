@@ -120,6 +120,7 @@ export const overviewView = z.object({
   hours: z.number(),
   projectSlug: z.string(),
   projectName: z.string(),
+  projectPreset: z.string().nullable(),
   environmentName: z.string().nullable(),
   links: z.object({ project: z.string(), analytics: z.string(), speed: z.string(), traces: z.string(), errors: z.string(), deployments: z.string() }),
   visitors: z

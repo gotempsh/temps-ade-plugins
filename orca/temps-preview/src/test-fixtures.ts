@@ -66,6 +66,7 @@ export const overviewData: TempsOverview = {
   hours: 24,
   projectSlug: 'shop',
   projectName: 'Shop',
+  projectPreset: 'nextjs',
   environmentName: 'feat-login',
   links: { project: base, analytics: `${base}/analytics`, speed: `${base}/speed`, traces: `${base}/traces`, errors: `${base}/errors`, deployments: `${base}/deployments` },
   visitors: { visitors: 1234, pageViews: 5600, visits: 1500, bounceRate: 41.2, trend: 12.5 },

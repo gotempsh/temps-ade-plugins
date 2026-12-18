@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "temps-preview",
   "name": "Temps Preview",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "See the Temps preview for the branch you're on, deploy or roll back, and send build failures and runtime errors straight to your agent.",
   "icon": "assets/icon.png",
   "author": {
@@ -48,6 +48,12 @@
     },
     {
       "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "workspace:create"
     }
   ]
 }

@@ -44,7 +44,7 @@ function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetc
     fetch: fetchImpl ?? api.fetch,
     now: () => 1000,
   }
-  return { core: new TempsCore(host), st, api, store }
+  return { core: new TempsCore(host), st, api, store, host }
 }
 
 const base = {
@@ -425,7 +425,7 @@ describe('findWorkspace', () => {
 
   test('a shared name is settled by the workspace Orca shows as active', async () => {
     const { orca } = fake([ws('a', 'main', '/r1'), ws('b', 'main', '/r2', 'active')])
-    expect(await findWorkspace(orca, { workspaceId: 'opaque-1', branch: '', displayName: 'main', terminals: [] })).toEqual({ path: '/r2', branch: 'main' })
+    expect(await findWorkspace(orca, { workspaceId: 'opaque-1', branch: '', displayName: 'main', terminals: [] })).toMatchObject({ path: '/r2', branch: 'main', id: 'b' })
   })
 
   test('with no match it logs what Orca listed, once', async () => {
@@ -434,5 +434,47 @@ describe('findWorkspace', () => {
     await findWorkspace(orca, { workspaceId: 'opaque-2', branch: '', displayName: 'main', terminals: [] })
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('2 with that name')
+  })
+})
+
+describe('quick actions start agents', () => {
+  const errorRoutes = {
+    ...base,
+    ...deploys(deployment({ status: 'completed' })),
+    'GET /projects/7/error-groups': () => ({
+      data: [{ id: 5, project_id: 7, title: 'boom', error_type: 'TypeError', status: 'unresolved', total_count: 3, first_seen: 'a', last_seen: 'b' }],
+      pagination: { page: 1, page_size: 100, total_count: 1, total_pages: 1 },
+    }),
+    'GET /projects/7/error-groups/5/events': () => ({ data: [], pagination: { page: 1, page_size: 1, total_count: 0, total_pages: 0 } }),
+  }
+
+  test('a new agent of the kind already used here starts in a new worktree off the branch', async () => {
+    const { core, host } = setup({ agents: [{ terminalId: 't1', state: 'waiting', title: 'Codex', agent: 'codex' }] }, errorRoutes)
+    const launched: unknown[] = []
+    host.launchAgent = async (r) => (launched.push(r), 'a new worktree (x)')
+    const msg = await core.startTask('errors', 'project', true)
+    expect(msg).toBe('Started codex in a new worktree (x) to fix the open errors.')
+    expect(launched[0]).toMatchObject({ agent: 'codex', worktree: { baseBranch: 'feat/login' } })
+    const r = launched[0] as { prompt: string; worktree: { name: string } }
+    expect(r.worktree.name).toMatch(/^temps-fix-typeerror-boom-/)
+    expect(r.prompt).toContain('TypeError: boom')
+    expect(r.prompt).not.toContain('temps_')
+  })
+
+  test('when Orca cannot start one, the task goes to the running agent', async () => {
+    const { core, host, st } = setup({}, errorRoutes)
+    host.launchAgent = async () => {
+      throw new Error('capability_denied')
+    }
+    expect(await core.startTask('errors', 'branch', false)).toContain('Sent to Claude')
+    expect(st.sent[0]!.text).toContain('TypeError: boom')
+  })
+
+  test('with neither, it says what to do', async () => {
+    const { core, host } = setup({ agents: [] }, errorRoutes)
+    host.launchAgent = async () => {
+      throw new Error('unknown_method')
+    }
+    await expect(core.startTask('errors', 'branch', true)).rejects.toThrow('Orca could not start an agent: unknown_method')
   })
 })

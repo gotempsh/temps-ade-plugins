@@ -590,6 +590,7 @@ export class TempsService {
       hours: 24,
       projectSlug: s.project.slug,
       projectName: s.project.name,
+      projectPreset: projectItem(s.project).preset,
       environmentName: s.environment?.name ?? null,
       links,
       visitors: null,

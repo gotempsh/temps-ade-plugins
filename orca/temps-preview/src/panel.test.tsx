@@ -52,7 +52,7 @@ test('overview: the project at a glance, with quick actions that hand work to th
         'temps.instances': oneInstance,
         'temps.errors': { errors },
         'temps.overview': ({ scope }) => ({ ...overviewData, scope }),
-        'temps.sendTask': ({ kind, scope }) => (sent.push(`${kind}/${scope}`), { message: 'Sent to Claude.' }),
+        'temps.startTask': ({ kind, scope, worktree }) => (sent.push(`${kind}/${scope}${worktree ? '' : '/here'}`), { message: 'Started claude in a new worktree.' }),
       },
     }),
   })
@@ -66,11 +66,14 @@ test('overview: the project at a glance, with quick actions that hand work to th
   await view.press({ label: 'Speed up the slowest pages' })
   await view.press({ label: 'Investigate 3 failing traces' })
   assert.deepEqual(sent, ['errors/project', 'speed/project', 'traces/project'])
-  assert.ok(view.find({ text: 'Sent to Claude.' }))
+  assert.ok(view.find({ text: 'Started claude in a new worktree.' }))
+  await view.toggle({ label: 'Start agents in a new worktree' })
+  await view.press({ label: 'Speed up the slowest pages' })
+  assert.equal(sent.at(-1), 'speed/project/here')
 
   await view.press({ role: 'button', text: 'Branch' })
   await view.press({ label: 'Fix 2 open errors' })
-  assert.equal(sent.at(-1), 'errors/branch')
+  assert.equal(sent.at(-1), 'errors/branch/here')
 
   await view.press({ role: 'button', text: 'Speed' })
   assert.ok(view.find({ text: '/blog · 25 samples' }))
@@ -300,8 +303,7 @@ test('failed build offers to send it to the agent; with no agent the button is d
     host: mockHost({ requests: { 'temps.status': { ...failed, agentCount: 0 }, 'temps.instances': oneInstance, 'temps.errors': { errors: [] }, 'temps.overview': overviewData } }),
   })
   assert.equal(view.find({ type: 'Callout' })?.props.title, 'The latest deployment failed')
-  assert.equal(view.find({ label: 'Fix the build with the agent' })?.disabled, true)
-  assert.ok(view.find({ text: /Start an agent in this workspace/ }))
+  assert.equal(view.find({ label: 'Fix the build with an agent' })?.disabled, false, 'a new agent can start even with none running')
   clean(view)
   await view.unmount()
 })

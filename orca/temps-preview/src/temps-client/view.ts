@@ -147,6 +147,8 @@ export interface TempsOverview {
   hours: number
   projectSlug: string
   projectName: string
+  /** Normalized framework preset, for a logo. */
+  projectPreset: string | null
   environmentName: string | null
   links: { project: string; analytics: string; speed: string; traces: string; errors: string; deployments: string }
   visitors: { visitors: number; pageViews: number; visits: number; bounceRate: number | null; trend: number | null } | null
