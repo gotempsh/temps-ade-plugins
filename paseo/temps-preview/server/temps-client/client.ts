@@ -113,6 +113,16 @@ export class TempsClient {
 
   // ---- raw endpoints -------------------------------------------------------
 
+  /** Cheapest call that proves the URL is a Temps server and the token is accepted. */
+  async checkAccess(): Promise<void> {
+    await this.request("GET", "/projects?page=1&per_page=1");
+  }
+
+  /** Revoke this API key (only keys created by browser sign-in can do this). */
+  async revokeKey(): Promise<void> {
+    await this.send("POST", "/auth/cli/logout", "application/json");
+  }
+
   getProjectBySlug(slug: string): Promise<Project> {
     return this.request("GET", `/projects/by-slug/${encodeURIComponent(slug)}`);
   }

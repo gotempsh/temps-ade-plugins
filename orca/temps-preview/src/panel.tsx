@@ -1,11 +1,16 @@
 // Right-sidebar panel. No build step: Orca strips the types and compiles the JSX when it loads.
-// It never talks to Temps itself (panel frames have no network); every call goes to the worker.
+// It never talks to Temps itself (panel frames have no network); every call goes to the worker,
+// which also keeps the API tokens. Setup happens here: connect instances, sign in, pick a project.
 import {
   atom,
   Badge,
   Button,
+  Callout,
+  Code,
+  Collapsible,
   EmptyState,
   Heading,
+  IconButton,
   Input,
   Link,
   List,
@@ -14,25 +19,38 @@ import {
   plugin,
   read,
   Row,
+  Select,
   Separator,
   set,
+  shell,
   Spinner,
   Stack,
   Text,
   type PanelContext,
   type Tone,
 } from 'orca'
+import type { PanelLoginState } from './core'
 import './protocol'
-import type { TempsErrorItem, TempsPhase, TempsStatusView } from './temps-client/view'
+import type { TempsErrorItem, TempsInstancesView, TempsPhase, TempsStatusView } from './temps-client/view'
 
 const REFRESH_MS = 15_000
+const LOGIN_POLL_MS = 2_000
 
 const status = atom<TempsStatusView | null>(null)
 const errors = atom<TempsErrorItem[]>([])
+const instances = atom<TempsInstancesView | null>(null)
 /** Name of the action in flight, so its button shows progress and others wait. */
 const busy = atom<string | null>(null)
 const notice = atom<{ tone: Tone; text: string } | null>(null)
+/** The instances screen, opened from the header; it also opens by itself when nothing is set up. */
+const managing = atom(false)
+const login = atom<{ loginId: string; serverUrl: string; state: PanelLoginState } | null>(null)
+
+const urlDraft = atom('')
+const nameDraft = atom('')
 const tokenDraft = atom('')
+const bindInstanceDraft = atom('')
+const bindSlugDraft = atom('')
 
 const TONE: Record<TempsPhase, Tone> = {
   building: 'warning',
@@ -51,8 +69,13 @@ async function refresh(): Promise<void> {
   if (refreshing) return
   refreshing = true
   try {
-    const s = await plugin.request('temps.status')
+    if (read(login)) await pollLogin()
+    const [s, list] = await Promise.all([plugin.request('temps.status'), plugin.request('temps.instances')])
     set(status, s)
+    set(instances, list)
+    if (!read(bindInstanceDraft) || !list.instances.some((i) => i.id === read(bindInstanceDraft))) {
+      set(bindInstanceDraft, list.activeInstanceId ?? list.instances[0]?.id ?? '')
+    }
     set(errors, s.configured && !s.problem ? (await plugin.request('temps.errors')).errors : [])
   } catch (e) {
     set(notice, { tone: 'danger', text: message(e) })
@@ -61,20 +84,78 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function act(name: string, run: () => Promise<{ message: string } | unknown>): Promise<void> {
-  if (read(busy)) return
+async function act(name: string, run: () => Promise<{ message: string } | unknown>): Promise<boolean> {
+  if (read(busy)) return false
   set(busy, name)
   set(notice, null)
+  let ok = false
   try {
     const out = await run()
     const text = (out as { message?: string })?.message
     if (text) set(notice, { tone: 'success', text })
+    ok = true
   } catch (e) {
     set(notice, { tone: 'danger', text: message(e) })
   } finally {
     set(busy, null)
     void refresh()
   }
+  return ok
+}
+
+async function openSignInPage(): Promise<void> {
+  const l = read(login)
+  if (l?.state.status !== 'pending') return
+  try {
+    const r = await shell.openExternal(l.state.verificationUrl)
+    if (!r.opened) set(notice, { tone: 'warning', text: 'Open the link below to approve the sign-in.' })
+  } catch {
+    set(notice, { tone: 'warning', text: 'Open the link below to approve the sign-in.' })
+  }
+}
+
+async function signIn(serverUrl: string, name?: string | null): Promise<void> {
+  if (read(busy)) return
+  set(busy, 'login')
+  set(notice, null)
+  try {
+    const { loginId, state } = await plugin.request('temps.login.start', { serverUrl, name: name || null })
+    set(login, { loginId, serverUrl, state })
+    await openSignInPage()
+  } catch (e) {
+    set(notice, { tone: 'danger', text: message(e) })
+  } finally {
+    set(busy, null)
+  }
+}
+
+/** True once the sign-in finished (either way). */
+async function pollLogin(): Promise<boolean> {
+  const l = read(login)
+  if (!l || l.state.status !== 'pending') return false
+  try {
+    const state = await plugin.request('temps.login.poll', { loginId: l.loginId })
+    if (state.status === 'pending') return false
+    set(login, null)
+    if (state.status === 'approved') {
+      set(notice, { tone: 'success', text: `Signed in to ${state.instanceName}.` })
+      set(urlDraft, '')
+      set(nameDraft, '')
+      set(managing, false)
+    } else {
+      set(notice, { tone: 'danger', text: state.message })
+    }
+  } catch (e) {
+    set(login, null)
+    set(notice, { tone: 'danger', text: message(e) })
+  }
+  return true
+}
+
+async function cancelLogin(): Promise<void> {
+  const l = read(login)
+  set(login, null)
+  if (l) await plugin.request('temps.login.cancel', { loginId: l.loginId }).catch(() => {})
 }
 
 export function setup(ctx: PanelContext): void {
@@ -84,41 +165,192 @@ export function setup(ctx: PanelContext): void {
     on('workspace.changed', () => void refresh()),
   )
   const timer = setInterval(() => {
-    if (read(ctx.visible) && !read(busy)) void refresh()
+    if (read(ctx.visible) && !read(busy) && !read(login)) void refresh()
   }, REFRESH_MS)
-  ctx.signal.addEventListener('abort', () => clearInterval(timer))
+  const loginTimer = setInterval(() => void pollLogin().then((done) => (done ? refresh() : undefined)), LOGIN_POLL_MS)
+  ctx.signal.addEventListener('abort', () => {
+    clearInterval(timer)
+    clearInterval(loginTimer)
+  })
   void refresh()
 }
 
-function TokenForm({ replacing }: { replacing: boolean }) {
-  const draft = read(tokenDraft)
+// ---- setup ------------------------------------------------------------------
+
+function LoginWaiting({ l }: { l: { serverUrl: string; state: PanelLoginState } }) {
+  if (l.state.status !== 'pending') return null
+  return (
+    <Stack gap="sm">
+      <Callout tone="accent" icon="link" title="Approve the sign-in in your browser">
+        Temps opens a page asking to approve this computer. Check it shows this code:
+      </Callout>
+      <Code block>{l.state.userCode}</Code>
+      <Spinner label="Waiting for approval…" />
+      <Row gap="xs" wrap>
+        <Button icon="open-external" onPress={openSignInPage}>
+          Open sign-in page
+        </Button>
+        <Button variant="ghost" onPress={cancelLogin}>
+          Cancel
+        </Button>
+      </Row>
+      <Link href={l.state.verificationUrl}>{l.state.verificationUrl}</Link>
+    </Stack>
+  )
+}
+
+function ConnectForm({ first }: { first: boolean }) {
+  const url = read(urlDraft)
+  const token = read(tokenDraft)
+  const working = read(busy)
+  const validUrl = /^https?:\/\/\S+/.test(url.trim())
+  return (
+    <Stack gap="sm">
+      {first ? (
+        <Text muted size="sm">
+          See this branch's preview, deploy or roll back, and send build failures and runtime errors to your agent.
+        </Text>
+      ) : null}
+      <Input
+        label="Temps server URL"
+        placeholder="https://temps.example.com"
+        value={url}
+        invalid={!!url.trim() && !validUrl}
+        onChange={(v) => set(urlDraft, v)}
+        onSubmit={() => (validUrl ? void signIn(url.trim(), read(nameDraft)) : undefined)}
+      />
+      <Input label="Name (optional)" placeholder="Shown when you have several instances" value={read(nameDraft)} onChange={(v) => set(nameDraft, v)} />
+      <Row gap="xs" wrap>
+        <Button icon="link" disabled={!validUrl || working !== null} onPress={() => signIn(url.trim(), read(nameDraft))}>
+          {working === 'login' ? 'Starting…' : 'Sign in with browser'}
+        </Button>
+      </Row>
+      <Collapsible title="Use an API token instead" description="For servers without browser sign-in, or a key you already have.">
+        <Stack gap="xs">
+          <Input label="API token" type="password" placeholder="tk_…" value={token} onChange={(v) => set(tokenDraft, v)} />
+          <Text muted size="xs">Create one in Temps under Settings → API keys. It is kept in Orca's encrypted secrets.</Text>
+          <Row>
+            <Button
+              variant="outline"
+              disabled={!validUrl || !token.trim() || working !== null}
+              onPress={async () => {
+                const ok = await act('add', () =>
+                  plugin.request('temps.addInstance', { serverUrl: url.trim(), token, name: read(nameDraft) || null }),
+                )
+                if (ok) {
+                  set(tokenDraft, '')
+                  set(urlDraft, '')
+                  set(nameDraft, '')
+                  set(managing, false)
+                }
+              }}
+            >
+              {working === 'add' ? 'Checking…' : 'Add with token'}
+            </Button>
+          </Row>
+        </Stack>
+      </Collapsible>
+    </Stack>
+  )
+}
+
+function InstanceList({ v }: { v: TempsInstancesView }) {
+  const working = read(busy)
+  if (v.instances.length === 0) return null
   return (
     <Stack gap="xs">
-      <Input
-        label={replacing ? 'New Temps API token' : 'Temps API token'}
-        type="password"
-        placeholder="tk_…"
-        value={draft}
-        onChange={(v) => set(tokenDraft, v)}
-        onSubmit={() => void saveToken()}
-      />
-      <Text muted size="xs">
-        Create one in Temps under Settings → API keys. It is kept in Orca's encrypted secrets and only the plugin's worker reads it.
+      <Heading level={3}>Instances</Heading>
+      {v.instances.map((i) => (
+        <Row key={i.id} justify="between" align="center" gap="xs">
+          <Stack gap="none">
+            <Row gap="xs" align="center">
+              <Text weight="semibold" truncate>
+                {i.name}
+              </Text>
+              {i.id === v.activeInstanceId ? <Badge tone="accent">this repo</Badge> : null}
+              {!i.signedIn ? <Badge tone="warning">signed out</Badge> : null}
+            </Row>
+            <Text muted size="xs" truncate>
+              {i.serverUrl}
+              {i.email ? ` · ${i.email}` : ''}
+            </Text>
+          </Stack>
+          <Row gap="none">
+            {!i.signedIn ? (
+              <IconButton icon="link" label={`Sign in to ${i.name}`} disabled={working !== null} onPress={() => signIn(i.serverUrl, i.name)} />
+            ) : null}
+            <IconButton
+              icon="delete"
+              label={`Remove ${i.name}`}
+              tooltip={i.minted ? 'Remove, and revoke the key sign-in created' : 'Remove from this plugin'}
+              disabled={working !== null}
+              onPress={() => act(`remove-${i.id}`, () => plugin.request('temps.removeInstance', { id: i.id }))}
+            />
+          </Row>
+        </Row>
+      ))}
+    </Stack>
+  )
+}
+
+function BindForm({ v }: { v: TempsInstancesView }) {
+  const working = read(busy)
+  const instanceId = read(bindInstanceDraft)
+  if (v.instances.length === 0 || !v.repo) return null
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>This repository</Heading>
+      <Text muted size="xs" truncate>
+        {v.repo}
       </Text>
+      {v.instances.length > 1 ? (
+        <Select
+          label="Temps instance"
+          value={instanceId}
+          options={v.instances.map((i) => ({ value: i.id, label: i.name }))}
+          onChange={(id) => set(bindInstanceDraft, id)}
+        />
+      ) : null}
+      <Input
+        label="Project slug"
+        placeholder={v.detectedSlug ? `${v.detectedSlug} (from the git remote)` : 'my-app'}
+        value={read(bindSlugDraft)}
+        onChange={(s) => set(bindSlugDraft, s)}
+      />
       <Row>
-        <Button disabled={!draft.trim() || read(busy) !== null} onPress={saveToken}>
-          Save token
+        <Button
+          variant="outline"
+          disabled={!instanceId || (!read(bindSlugDraft).trim() && !v.detectedSlug) || working !== null}
+          onPress={async () => {
+            const ok = await act('bind', () =>
+              plugin.request('temps.bind', { instanceId, projectSlug: read(bindSlugDraft).trim() || null }),
+            )
+            if (ok) {
+              set(bindSlugDraft, '')
+              set(managing, false)
+            }
+          }}
+        >
+          {working === 'bind' ? 'Checking…' : 'Use for this repository'}
         </Button>
       </Row>
     </Stack>
   )
 }
 
-async function saveToken(): Promise<void> {
-  const token = read(tokenDraft)
-  await act('token', () => plugin.request('temps.saveToken', { token }))
-  set(tokenDraft, '')
+function Manage({ v, first }: { v: TempsInstancesView; first: boolean }) {
+  return (
+    <Stack gap="md">
+      <InstanceList v={v} />
+      <BindForm v={v} />
+      {v.instances.length > 0 ? <Separator /> : null}
+      <Heading level={3}>{first ? 'Connect Temps' : 'Add an instance'}</Heading>
+      <ConnectForm first={first} />
+    </Stack>
+  )
 }
+
+// ---- status ------------------------------------------------------------------
 
 function Status({ s }: { s: TempsStatusView }) {
   const working = read(busy)
@@ -199,46 +431,82 @@ function Errors({ s }: { s: TempsStatusView }) {
   )
 }
 
-export default function Panel() {
-  const s = read(status)
-  const n = read(notice)
-  if (!s) return <Spinner label="Checking Temps…" />
-
-  const needsToken = !s.configured && s.problem?.includes('token')
+function Body({ s, v }: { s: TempsStatusView; v: TempsInstancesView }) {
+  const l = read(login)
+  if (l) return <LoginWaiting l={l} />
+  if (s.setup === 'server' || read(managing)) return <Manage v={v} first={v.instances.length === 0} />
+  if (s.setup === 'workspace') return <EmptyState title="No workspace" description={s.problem ?? undefined} icon="folder" />
+  if (s.setup === 'token') {
+    const inst = v.instances.find((i) => i.id === s.instanceId)
+    return (
+      <Stack gap="sm">
+        <Callout tone="warning" title={inst ? `Sign in to ${inst.name}` : 'Sign in again'}>
+          {s.problem}
+        </Callout>
+        {inst ? (
+          <Row>
+            <Button icon="link" disabled={read(busy) !== null} onPress={() => signIn(inst.serverUrl, inst.name)}>
+              Sign in with browser
+            </Button>
+          </Row>
+        ) : null}
+      </Stack>
+    )
+  }
+  if (s.setup === 'project') {
+    return (
+      <Stack gap="sm">
+        <Callout tone="accent" title="Which project is this?">
+          {s.problem}
+        </Callout>
+        <BindForm v={v} />
+      </Stack>
+    )
+  }
+  if (s.problem) {
+    return <Callout tone="danger" title="Temps could not answer">{s.problem}</Callout>
+  }
   return (
-    <Stack gap="md">
-      <Row justify="between" align="center">
-        <Heading>Temps</Heading>
-        <Button variant="ghost" size="xs" icon="refresh" disabled={read(busy) !== null} onPress={refresh}>
-          Refresh
-        </Button>
-      </Row>
-      {n ? <Text tone={n.tone} size="sm">{n.text}</Text> : null}
-      {s.problem ? (
-        <EmptyState title={s.configured ? 'Temps could not answer' : 'Connect Temps'} description={s.problem} icon="cloud" />
-      ) : null}
-      {needsToken ? <TokenForm replacing={false} /> : null}
-      {s.configured && !s.problem ? (
-        <>
-          <Status s={s} />
-          <Separator />
-          <Heading level={3}>Errors</Heading>
-          <Errors s={s} />
-        </>
-      ) : null}
-      {s.configured && s.problem?.includes('token') ? <TokenForm replacing /> : null}
-      {s.configured ? (
-        <Row>
-          <Button variant="ghost" size="xs" onPress={() => act('clear', () => plugin.request('temps.clearToken'))}>
-            Remove saved token
-          </Button>
-        </Row>
-      ) : null}
-      {!s.agentCount && s.configured && !s.problem ? (
+    <>
+      <Status s={s} />
+      <Separator />
+      <Heading level={3}>Errors</Heading>
+      <Errors s={s} />
+      {!s.agentCount ? (
         <Text muted size="xs">
           Start an agent in this workspace to send it build failures and errors.
         </Text>
       ) : null}
+    </>
+  )
+}
+
+export default function Panel() {
+  const s = read(status)
+  const v = read(instances)
+  const n = read(notice)
+  if (!s || !v) return <Spinner label="Checking Temps…" />
+  const canManage = v.instances.length > 0 && s.setup !== 'server'
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Row gap="xs" align="center">
+          <Heading>Temps</Heading>
+          {s.instanceName && v.instances.length > 1 ? <Badge>{s.instanceName}</Badge> : null}
+        </Row>
+        <Row gap="none">
+          {canManage ? (
+            <IconButton
+              icon={read(managing) ? 'close' : 'settings'}
+              label={read(managing) ? 'Close instances' : 'Instances and sign-in'}
+              onPress={() => set(managing, !read(managing))}
+            />
+          ) : null}
+          <IconButton icon="refresh" label="Refresh" disabled={read(busy) !== null} onPress={refresh} />
+        </Row>
+      </Row>
+      {n ? <Text tone={n.tone} size="sm">{n.text}</Text> : null}
+      <Body s={s} v={v} />
     </Stack>
   )
 }

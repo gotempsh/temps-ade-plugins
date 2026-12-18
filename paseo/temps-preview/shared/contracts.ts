@@ -2,17 +2,48 @@
 import { defineRpc, defineSettings } from '@getpaseo/plugin'
 import { z } from 'zod'
 
-/** Host-scoped: shared by your clients for this daemon. The token is only used by the server side. */
+export const instanceRecord = z.object({
+  id: z.string(),
+  name: z.string(),
+  serverUrl: z.string(),
+  email: z.string().nullable().default(null),
+  /** Created by browser sign-in, so removing the instance revokes the key. */
+  minted: z.boolean().default(false),
+  /** Only the plugin's server side sends it, and only to that Temps server. */
+  token: z.string().default(''),
+})
+export type InstanceRecord = z.infer<typeof instanceRecord>
+
+export const projectBinding = z.object({ instanceId: z.string(), projectSlug: z.string().nullable() })
+
+/**
+ * Host-scoped: shared by your clients for this daemon. Several Temps instances, and per repository
+ * (keyed by its git remote) which instance and project it uses when that was chosen.
+ */
 export const tempsSettings = defineSettings({
   id: 'temps',
   scope: 'host',
-  version: 1,
+  version: 2,
   schema: z.object({
-    serverUrl: z.string().default(''),
-    projectSlug: z.string().default(''),
-    token: z.string().default(''),
+    instances: z.array(instanceRecord).default([]),
+    bindings: z.record(z.string(), projectBinding).default({}),
   }),
+  // Version 1 held one server URL and token: it becomes the first instance.
+  migrate(values, fromVersion) {
+    if (fromVersion !== 1 || !values || typeof values !== 'object') return values
+    const v = values as { serverUrl?: string; token?: string }
+    const serverUrl = v.serverUrl?.trim()
+    if (!serverUrl || !v.token?.trim()) return { instances: [], bindings: {} }
+    let name = serverUrl
+    try {
+      name = new URL(serverUrl).host
+    } catch {
+      /* keep the URL as the name */
+    }
+    return { instances: [{ id: 'default', name, serverUrl, email: null, minted: false, token: v.token.trim() }], bindings: {} }
+  },
 })
+export type TempsSettingsValues = z.infer<typeof tempsSettings.schema>
 
 /** Which checkout the panel is showing. The client reads it from the workspace snapshot. */
 const workspaceInput = z.object({
@@ -25,6 +56,9 @@ const phase = z.enum(['building', 'ready', 'failed', 'inactive', 'none'])
 export const statusView = z.object({
   configured: z.boolean(),
   problem: z.string().nullable(),
+  setup: z.enum(['server', 'token', 'project', 'workspace']).nullable(),
+  instanceId: z.string().nullable(),
+  instanceName: z.string().nullable(),
   branch: z.string().nullable(),
   projectSlug: z.string().nullable(),
   phase,
@@ -68,3 +102,53 @@ export const errorMessageRpc = defineRpc({
   output: text,
 })
 export const buildFailureMessageRpc = defineRpc({ name: 'temps.build-failure-message', input: workspaceInput, output: text })
+
+// ---- instances and sign-in -------------------------------------------------------
+// Paseo's server side cannot write settings, so it checks (token, project, sign-in) and returns
+// what the client then saves with useSettings.
+
+export const instancesView = z.object({
+  instances: z.array(
+    z.object({ id: z.string(), name: z.string(), serverUrl: z.string(), email: z.string().nullable(), minted: z.boolean(), signedIn: z.boolean() }),
+  ),
+  repo: z.string().nullable(),
+  detectedSlug: z.string().nullable(),
+  binding: projectBinding.nullable(),
+  activeInstanceId: z.string().nullable(),
+  activeProjectSlug: z.string().nullable(),
+})
+export type InstancesView = z.infer<typeof instancesView>
+
+export const instancesRpc = defineRpc({ name: 'temps.instances', input: workspaceInput, output: instancesView })
+
+/** Checks a pasted token; returns the record to save. */
+export const checkInstanceRpc = defineRpc({
+  name: 'temps.check-instance',
+  input: z.object({ serverUrl: z.string(), token: z.string(), name: z.string().nullable() }),
+  output: z.object({ instance: instanceRecord }),
+})
+
+/** Checks the project on that instance; returns the binding to save under `repo`. */
+export const bindRpc = defineRpc({
+  name: 'temps.bind',
+  input: workspaceInput.extend({ instanceId: z.string(), projectSlug: z.string().nullable() }),
+  output: z.object({ message: z.string(), repo: z.string(), binding: projectBinding }),
+})
+
+/** Revokes a key sign-in created. The client then drops the instance from settings. */
+export const revokeInstanceRpc = defineRpc({ name: 'temps.revoke-instance', input: z.object({ id: z.string() }), output: z.object({ ok: z.literal(true) }) })
+
+export const loginState = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('pending'), userCode: z.string(), verificationUrl: z.string(), expiresAt: z.number() }),
+  z.object({ status: z.literal('approved'), instance: instanceRecord }),
+  z.object({ status: z.enum(['denied', 'expired', 'failed']), message: z.string() }),
+])
+export type LoginStateView = z.infer<typeof loginState>
+
+export const loginStartRpc = defineRpc({
+  name: 'temps.login-start',
+  input: z.object({ serverUrl: z.string(), name: z.string().nullable() }),
+  output: z.object({ loginId: z.string(), state: loginState }),
+})
+export const loginPollRpc = defineRpc({ name: 'temps.login-poll', input: z.object({ loginId: z.string() }), output: loginState })
+export const loginCancelRpc = defineRpc({ name: 'temps.login-cancel', input: z.object({ loginId: z.string() }), output: z.object({ ok: z.literal(true) }) })

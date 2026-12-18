@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { createHandlers, type TempsSettingsValues } from '../server/handlers'
-import { errorItem, statusView, tempsSettings } from '../shared/contracts'
+import { createHandlers } from '../server/handlers'
+import { errorItem, instancesView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
 const root = join(import.meta.dir, '..')
@@ -10,7 +10,7 @@ const root = join(import.meta.dir, '..')
 function handlers(settings: Partial<TempsSettingsValues> | null, routes: Parameters<typeof fakeFetch>[0] = {}) {
   const api = fakeFetch(routes)
   const h = createHandlers({
-    readSettings: async () => (settings ? { serverUrl: '', projectSlug: '', token: '', ...settings } : null),
+    readSettings: async () => (settings ? { values: { instances: [], bindings: {}, ...settings }, revision: 'r1' } : null),
     gitRemote: async () => 'https://github.com/acme/shop.git',
     fetch: api.fetch,
     now: () => 5,
@@ -18,7 +18,8 @@ function handlers(settings: Partial<TempsSettingsValues> | null, routes: Paramet
   return { h, api }
 }
 
-const ok = { serverUrl: 'https://temps.test', token: 'tk_secret' }
+const instance = { id: 'a', name: 'temps.test', serverUrl: 'https://temps.test', email: null, minted: false, token: 'tk_secret' }
+const ok: Partial<TempsSettingsValues> = { instances: [instance] }
 const ws = { branch: 'feat/login', directory: '/repo' }
 const routes = {
   'GET /projects/by-slug/shop': () => project,
@@ -34,16 +35,53 @@ describe('server handlers', () => {
     expect(out).toMatchObject({ configured: true, phase: 'failed', projectSlug: 'shop', branch: 'feat/login' })
   })
 
-  test('unconfigured and invalid settings explain what to do', async () => {
-    expect((await handlers(null).h.status(ws)).problem).toContain('server URL')
-    expect((await handlers({ serverUrl: 'https://temps.test' }).h.status(ws)).problem).toContain('token')
-    expect((await handlers(ok).h.status({ branch: null, directory: null })).problem).toContain('Open a workspace')
+  test('unconfigured and invalid settings say what is missing', async () => {
+    expect((await handlers(null).h.status(ws)).setup).toBe('server')
+    expect(await handlers({ instances: [{ ...instance, token: '' }] }).h.status(ws)).toMatchObject({ setup: 'token', problem: 'Sign in to temps.test again.' })
+    expect((await handlers(ok).h.status({ branch: null, directory: null })).setup).toBe('workspace')
+  })
+
+  test('a pasted token is checked, and the record to save comes back with it', async () => {
+    const { h } = handlers(null, { 'GET /projects': () => ({ projects: [] }) })
+    const { instance: rec } = await h.checkInstance({ serverUrl: 'https://temps.test/', token: ' tk_new ', name: null })
+    expect(rec).toMatchObject({ name: 'temps.test', serverUrl: 'https://temps.test', token: 'tk_new', minted: false })
+    const bad = await handlers(null, { 'GET /projects': () => new Response('no', { status: 401 }) }).h.checkInstance({ serverUrl: 'https://temps.test', token: 'x', name: null }).then(() => null, (e: Error) => e)
+    expect(bad?.message).toBe('temps.test rejected that API token. Check it, or sign in with the browser.')
+  })
+
+  test('binding checks the project and returns what to save for this repository', async () => {
+    const { h } = handlers(ok, { 'GET /projects/by-slug/shop': () => project })
+    expect(await h.bind({ ...ws, instanceId: 'a', projectSlug: null })).toEqual({
+      message: 'This repository now uses Shop on temps.test.',
+      repo: 'github.com/acme/shop',
+      binding: { instanceId: 'a', projectSlug: null },
+    })
+  })
+
+  test('browser sign-in hands the approved instance to the client to save', async () => {
+    let now = 0
+    const api = fakeFetch({
+      'POST /auth/cli/device/start': () => ({ device_code: 'dev', user_code: 'ABCD-1234', verification_uri: 'https://temps.test/cli-login', verification_uri_complete: 'https://temps.test/cli-login/ABCD-1234', expires_in: 600, interval: 1 }),
+      'POST /auth/cli/device/poll': () => ({ status: 'approved', api_key: 'tk_new', email: 'dev@temps.test', role: 'admin', key_prefix: 'tk_ne', user_id: 1 }),
+    })
+    const h = createHandlers({ readSettings: async () => null, gitRemote: async () => null, fetch: api.fetch, now: () => now })
+    const { loginId, state } = await h.loginStart({ serverUrl: 'https://temps.test', name: 'Prod' })
+    expect(loginState.parse(state)).toMatchObject({ status: 'pending', userCode: 'ABCD-1234' })
+    now = 5_000
+    const done = await h.loginPoll({ loginId })
+    expect(loginState.parse(done)).toMatchObject({ status: 'approved', instance: { name: 'Prod', serverUrl: 'https://temps.test', email: 'dev@temps.test', minted: true, token: 'tk_new' } })
+  })
+
+  test('instances view satisfies its schema and carries no tokens', async () => {
+    const out = await handlers(ok).h.instances(ws)
+    expect(instancesView.parse(out)).toEqual(out)
+    expect(JSON.stringify(out)).not.toContain('tk_secret')
   })
 
   test('errors are readable and never include the token', async () => {
     const { h } = handlers(ok, { 'GET /projects/by-slug/shop': () => new Response('denied tk_secret', { status: 403 }) })
     const err = await h.deploy(ws).catch((e) => e as Error)
-    expect(err.message).toBe('This API token cannot access that project.')
+    expect(err.message).toBe('This API token cannot access that project on temps.test.')
   })
 
   test('build failure message comes back as text for the composer', async () => {
@@ -81,8 +119,17 @@ describe('server handlers', () => {
 
 describe('settings', () => {
   test('defaults fill an empty document', () => {
-    expect(tempsSettings.schema.parse({})).toEqual({ serverUrl: '', projectSlug: '', token: '' })
+    expect(tempsSettings.schema.parse({})).toEqual({ instances: [], bindings: {} })
     expect(tempsSettings.scope).toBe('host')
+  })
+
+  test('version 1 (one server and token) migrates to a first instance', async () => {
+    const v2 = await tempsSettings.migrate!({ serverUrl: 'https://temps.test', projectSlug: '', token: 'tk_old' }, 1)
+    expect(tempsSettings.schema.parse(v2)).toEqual({
+      instances: [{ id: 'default', name: 'temps.test', serverUrl: 'https://temps.test', email: null, minted: false, token: 'tk_old' }],
+      bindings: {},
+    })
+    expect(await tempsSettings.migrate!({ serverUrl: '', token: '' }, 1)).toEqual({ instances: [], bindings: {} })
   })
 })
 

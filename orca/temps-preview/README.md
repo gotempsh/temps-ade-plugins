@@ -11,12 +11,17 @@ review it first. The worker prefers an agent that is idle over one mid-turn.
 
 ## Setup
 
-1. Settings → Plugins → Temps Preview: set **Temps server URL** (and **Project slug** if it
-   isn't your git remote's repo name).
-2. Open the Temps panel and paste an API token. It goes to Orca's encrypted secrets; only the
-   worker reads it, and only sends it to your Temps server.
+Open the Temps panel and enter your Temps server URL, then **Sign in with browser**: Temps asks
+you to approve this computer and creates an API key for it. Servers without browser sign-in can
+take a pasted API token instead. Keys go to Orca's encrypted secrets; only the worker reads them,
+and only sends each to its own server.
 
-Access it asks for: its own settings and secrets, reading workspaces and agents, and typing into
+Several instances (personal, staging, a client's server) can be connected from the gear in the
+panel header. Each repository uses the instance that has its project (found by its git remote and
+remembered); when none or several match, the panel asks which instance and project to use.
+Removing an instance revokes the key that sign-in created.
+
+Access it asks for: its own storage and secrets, reading workspaces and agents, and typing into
 terminals (to hand text to the agent).
 
 ## Develop

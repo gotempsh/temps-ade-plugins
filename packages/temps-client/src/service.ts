@@ -1,16 +1,12 @@
-// What every ADE panel needs from Temps, independent of the host. Each plugin supplies config
-// (server URL, token, optional project slug) and the workspace's branch and checkout path.
+// What every ADE panel needs from Temps, independent of the host. Each plugin supplies an
+// InstanceStore (its Temps instances, their tokens, and per-repository choices) and the
+// workspace's branch and checkout path.
 import { TempsApiError, TempsClient, phaseOf } from './client'
 import { errorHeading, formatBuildFailureForAgent, formatErrorForAgent, phaseLabel, summarize } from './format'
 import { slugFromRemote } from './git'
+import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
 import type { BranchStatus } from './types'
-import type { TempsErrorItem, TempsStatusView } from './view'
-
-export interface ServiceConfig {
-  serverUrl?: unknown
-  projectSlug?: unknown
-  token?: string | null
-}
+import type { TempsErrorItem, TempsInstancesView, TempsSetupNeed, TempsStatusView } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -19,12 +15,10 @@ export interface ServiceContext {
 }
 
 export interface ServiceDeps {
-  config(): Promise<ServiceConfig>
+  store: InstanceStore
   gitRemote(path: string): Promise<string | null>
   fetch?: typeof fetch
   now?: () => number
-  /** Where the person fixes settings, e.g. "Settings → Plugins → Temps". */
-  settingsHint?: string
 }
 
 /** A failure the panel shows as-is. Carries Orca's `action_failed` code. */
@@ -36,30 +30,92 @@ interface Resolved {
   client: TempsClient
   ctx: ServiceContext
   projectSlug: string
+  instance: TempsInstance
 }
-type Unresolved = { problem: string; projectSlug: string | null }
+type Unresolved = { problem: string; setup: TempsSetupNeed; projectSlug: string | null; instance: TempsInstance | null }
+
+interface RepoInfo {
+  key: string | null
+  detectedSlug: string | null
+}
+
+/** How long "no instance has this project" is remembered before probing the instances again. */
+const MISS_TTL_MS = 5 * 60_000
 
 export class TempsService {
+  /** Instance found by probing, per repository, for hosts whose store cannot persist bindings. */
+  private readonly found = new Map<string, { instanceId: string | null; at: number }>()
+
   constructor(private readonly deps: ServiceDeps) {}
 
-  private get hint(): string {
-    return this.deps.settingsHint ?? 'the plugin settings'
+  private now(): number {
+    return this.deps.now?.() ?? Date.now()
+  }
+
+  private async repo(ctx: ServiceContext | null): Promise<RepoInfo> {
+    const remote = ctx?.path ? await this.deps.gitRemote(ctx.path) : null
+    return { key: repoKey(remote, ctx?.path ?? null), detectedSlug: slugFromRemote(remote) }
+  }
+
+  private client(instance: TempsInstance, token: string): TempsClient {
+    return new TempsClient({ baseUrl: instance.serverUrl, token, fetch: this.deps.fetch })
+  }
+
+  /** The first instance that has the project, remembered per repository. */
+  private async probe(key: string | null, slug: string, instances: TempsInstance[]): Promise<TempsInstance | null> {
+    const cached = key ? this.found.get(key) : undefined
+    if (cached?.instanceId) {
+      const hit = instances.find((i) => i.id === cached.instanceId)
+      if (hit) return hit
+    }
+    if (cached && !cached.instanceId && this.now() - cached.at < MISS_TTL_MS) return null
+    for (const instance of instances) {
+      const token = await this.deps.store.getToken(instance.id)
+      if (!token) continue
+      try {
+        await this.client(instance, token).getProjectBySlug(slug)
+        if (key) {
+          this.found.set(key, { instanceId: instance.id, at: this.now() })
+          await this.deps.store.bind(key, { instanceId: instance.id, projectSlug: null }).catch(() => {})
+        }
+        return instance
+      } catch {
+        /* not on this instance, or unreachable: try the next */
+      }
+    }
+    if (key) this.found.set(key, { instanceId: null, at: this.now() })
+    return null
   }
 
   private async resolve(ctx: ServiceContext | null): Promise<Resolved | Unresolved> {
-    const c = await this.deps.config()
-    const serverUrl = typeof c.serverUrl === 'string' ? c.serverUrl.trim() : ''
-    let projectSlug = typeof c.projectSlug === 'string' && c.projectSlug.trim() ? c.projectSlug.trim() : null
-    if (!projectSlug && ctx?.path) projectSlug = slugFromRemote(await this.deps.gitRemote(ctx.path))
-    if (!serverUrl) return { problem: `Set your Temps server URL in ${this.hint}.`, projectSlug }
-    if (!c.token) return { problem: 'Add a Temps API token.', projectSlug }
-    if (!ctx) return { problem: 'Open a workspace to see its Temps preview.', projectSlug }
-    if (!projectSlug) return { problem: `Could not tell which Temps project this is. Set "Project slug" in ${this.hint}.`, projectSlug }
-    try {
-      return { client: new TempsClient({ baseUrl: serverUrl, token: c.token, fetch: this.deps.fetch }), ctx, projectSlug }
-    } catch (e) {
-      return { problem: (e as Error).message, projectSlug }
+    const instances = await this.deps.store.list()
+    const none = { instance: null, projectSlug: null }
+    if (instances.length === 0) return { ...none, problem: 'Connect a Temps instance to see this workspace\'s previews.', setup: 'server' }
+    if (!ctx) return { ...none, problem: 'Open a workspace to see its Temps preview.', setup: 'workspace' }
+
+    const { key, detectedSlug } = await this.repo(ctx)
+    const binding: ProjectBinding | undefined = key ? (await this.deps.store.bindings())[key] : undefined
+    const projectSlug = binding?.projectSlug || detectedSlug
+    let instance = binding ? instances.find((i) => i.id === binding.instanceId) ?? null : null
+    if (!instance && instances.length === 1) instance = instances[0] ?? null
+    if (!instance && projectSlug) instance = await this.probe(key, projectSlug, instances)
+
+    if (!instance) {
+      return {
+        instance: null,
+        projectSlug,
+        setup: 'project',
+        problem: projectSlug
+          ? `None of your Temps instances has a project "${projectSlug}". Choose the instance and project for this repository.`
+          : 'Choose the Temps instance and project for this repository.',
+      }
     }
+    const token = await this.deps.store.getToken(instance.id)
+    if (!token) return { instance, projectSlug, setup: 'token', problem: `Sign in to ${instance.name} again.` }
+    if (!projectSlug) {
+      return { instance, projectSlug, setup: 'project', problem: `Could not tell which project on ${instance.name} this repository deploys to. Choose it.` }
+    }
+    return { client: this.client(instance, token), ctx, projectSlug, instance }
   }
 
   private async require(ctx: ServiceContext | null): Promise<Resolved> {
@@ -76,8 +132,86 @@ export class TempsService {
     try {
       return await fn()
     } catch (e) {
-      throw new UserError(describeApiError(e, r.projectSlug, this.hint))
+      throw new UserError(describeApiError(e, r.projectSlug, r.instance.name))
     }
+  }
+
+  // ---- instances ------------------------------------------------------------
+
+  /** Instances (without tokens) and what this workspace's repository uses, for a setup form. */
+  async instances(ctx: ServiceContext | null): Promise<TempsInstancesView> {
+    const list = await this.deps.store.list()
+    const { key, detectedSlug } = await this.repo(ctx)
+    const binding = key ? (await this.deps.store.bindings())[key] ?? null : null
+    const r = await this.resolve(ctx)
+    return {
+      instances: await Promise.all(list.map(async (i) => ({ ...i, signedIn: !!(await this.deps.store.getToken(i.id)) }))),
+      repo: key,
+      detectedSlug,
+      binding,
+      activeInstanceId: r.instance?.id ?? null,
+      activeProjectSlug: r.projectSlug,
+    }
+  }
+
+  /** Add an instance with a pasted API key, after checking Temps accepts it. */
+  async addInstance(input: { serverUrl: string; token: string; name?: string | null }): Promise<TempsInstance> {
+    const token = input.token.trim()
+    if (!token) throw new UserError('Paste an API token, or sign in with the browser instead.')
+    let client: TempsClient
+    try {
+      client = new TempsClient({ baseUrl: input.serverUrl, token, fetch: this.deps.fetch })
+    } catch (e) {
+      throw new UserError((e as Error).message)
+    }
+    const where = instanceName(client.baseUrl)
+    try {
+      await client.checkAccess()
+    } catch (e) {
+      if (e instanceof TempsApiError && e.status === 401) throw new UserError(`${where} rejected that API token. Check it, or sign in with the browser.`)
+      throw new UserError(describeApiError(e, '', where))
+    }
+    this.found.clear()
+    return upsertInstance(this.deps.store, { serverUrl: client.baseUrl, token, name: input.name })
+  }
+
+  /** Remove an instance and its token. A key the plugin minted through sign-in is revoked first. */
+  async removeInstance(id: string): Promise<void> {
+    const list = await this.deps.store.list()
+    const instance = list.find((i) => i.id === id)
+    if (!instance) return
+    const token = await this.deps.store.getToken(id)
+    if (instance.minted && token) await this.client(instance, token).revokeKey().catch(() => {})
+    await this.deps.store.deleteToken(id)
+    await this.deps.store.save(list.filter((i) => i.id !== id))
+    const bindings = await this.deps.store.bindings()
+    for (const [repo, b] of Object.entries(bindings)) if (b.instanceId === id) await this.deps.store.bind(repo, null)
+    this.found.clear()
+  }
+
+  /**
+   * Choose the instance and project for this workspace's repository. The project is checked on
+   * that instance first; an empty slug means "guess it from the git remote".
+   */
+  async bindRepository(ctx: ServiceContext | null, input: { instanceId: string; projectSlug?: string | null }): Promise<string> {
+    const { key, detectedSlug } = await this.repo(ctx)
+    if (!key) throw new UserError('Open a workspace first.')
+    const instance = (await this.deps.store.list()).find((i) => i.id === input.instanceId)
+    if (!instance) throw new UserError('That Temps instance is no longer configured.')
+    const token = await this.deps.store.getToken(instance.id)
+    if (!token) throw new UserError(`Sign in to ${instance.name} first.`)
+    const explicit = input.projectSlug?.trim() || null
+    const slug = explicit || detectedSlug
+    if (!slug) throw new UserError('Enter the project slug: it could not be guessed from the git remote.')
+    let name: string
+    try {
+      name = (await this.client(instance, token).getProjectBySlug(slug)).name ?? slug
+    } catch (e) {
+      throw new UserError(describeApiError(e, slug, instance.name))
+    }
+    this.found.delete(key)
+    await this.deps.store.bind(key, { instanceId: instance.id, projectSlug: explicit })
+    return `This repository now uses ${name} on ${instance.name}.`
   }
 
   async status(ctx: ServiceContext | null): Promise<TempsStatusView> {
@@ -85,6 +219,9 @@ export class TempsService {
     const base: TempsStatusView = {
       configured: false,
       problem: null,
+      setup: null,
+      instanceId: null,
+      instanceName: null,
       branch: ctx?.branch ?? null,
       projectSlug: r.projectSlug,
       phase: 'none',
@@ -99,14 +236,16 @@ export class TempsService {
       agentCount: 0,
       checkedAt: this.deps.now?.() ?? Date.now(),
     }
-    if ('problem' in r) return { ...base, problem: r.problem }
+    base.instanceId = r.instance?.id ?? null
+    base.instanceName = r.instance?.name ?? null
+    if ('problem' in r) return { ...base, problem: r.problem, setup: r.setup }
     base.configured = true
 
     let s: BranchStatus
     try {
-      s = await this.branchStatus(r)
+      s = await r.client.getBranchStatus(r.projectSlug, r.ctx.branch)
     } catch (e) {
-      return { ...base, problem: (e as Error).message }
+      return { ...base, problem: describeApiError(e, r.projectSlug, r.instance.name), setup: setupFor(e) }
     }
     return {
       ...base,
@@ -174,12 +313,23 @@ export class TempsService {
   }
 }
 
-export function describeApiError(e: unknown, projectSlug: string, hint = 'the plugin settings'): string {
+/** Which setting an API failure points at, so the panel can open its setup form there. */
+export function setupFor(e: unknown): TempsSetupNeed {
+  if (e instanceof TempsApiError) {
+    if (e.status === 401) return 'token'
+    if (e.status === 404 && e.path.startsWith('/projects/by-slug/')) return 'project'
+    return null
+  }
+  return e instanceof UserError ? null : 'server'
+}
+
+/** `where` names the instance, e.g. "temps.example.com". */
+export function describeApiError(e: unknown, projectSlug: string, where = 'Temps'): string {
   if (e instanceof UserError) return e.message
   if (e instanceof TempsApiError) {
-    if (e.status === 401) return 'Temps rejected the API token. Replace it.'
-    if (e.status === 403) return 'This API token cannot access that project.'
-    if (e.status === 404 && e.path.startsWith('/projects/by-slug/')) return `No Temps project "${projectSlug}". Set "Project slug" in ${hint}.`
+    if (e.status === 401) return `${where} rejected the API token. Sign in again.`
+    if (e.status === 403) return `This API token cannot access that project on ${where}.`
+    if (e.status === 404 && e.path.startsWith('/projects/by-slug/')) return `${where} has no project "${projectSlug}". Choose the project for this repository.`
     return `Temps returned ${e.status}: ${e.body.slice(0, 160) || 'no details'}`
   }
   return `Could not reach Temps: ${(e as Error)?.message ?? String(e)}`

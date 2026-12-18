@@ -1,14 +1,8 @@
 // `orca plugin test .` mounts the real panel with Orca's runtime; requests stand in for the worker.
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
-import type { TempsStatusView } from './temps-client/view'
-
-const ready: TempsStatusView = {
-  configured: true, problem: null, branch: 'feat/login', projectSlug: 'shop', phase: 'ready', label: 'Ready',
-  summary: '', environmentName: 'feat-login', url: 'https://feat-login.shop.test',
-  dashboardUrl: 'https://temps.test/projects/shop/deployments/300', commit: 'abcdef1', commitMessage: 'Fix login',
-  previousDeploymentId: 299, agentCount: 1, checkedAt: 0,
-}
+import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
+import { noInstances, notConnected, oneInstance, ready, twoInstances } from './test-fixtures'
 const errors = [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }]
 
 function clean(view: { errors: readonly unknown[]; warnings: readonly string[]; refusals: readonly unknown[] }) {
@@ -23,6 +17,7 @@ test('ready preview: status, URL, actions and errors', async () => {
     host: mockHost({
       requests: {
         'temps.status': ready,
+        'temps.instances': oneInstance,
         'temps.errors': { errors },
         'temps.deploy': () => (calls.push('deploy'), { message: 'Pipeline triggered' }),
         'temps.rollback': ({ deploymentId }) => (calls.push(`rollback ${deploymentId}`), { message: 'Rolling back' }),
@@ -43,26 +38,79 @@ test('ready preview: status, URL, actions and errors', async () => {
   await view.unmount()
 })
 
-test('no token yet: the form saves it and the panel refreshes', async () => {
-  let saved: string | null = null
+test('nothing connected: browser sign-in shows the code, opens the page, and finishes on approval', async () => {
+  let approved = false
+  const started: unknown[] = []
   const view = await mount(panel, {
     host: mockHost({
       requests: {
-        'temps.status': () => (saved ? ready : { ...ready, configured: false, problem: 'Add a Temps API token.', phase: 'none', label: 'No deployment' }),
+        'temps.status': () => (approved ? ready : notConnected),
+        'temps.instances': () => (approved ? oneInstance : noInstances),
         'temps.errors': { errors: [] },
-        'temps.saveToken': ({ token }) => ((saved = token), { ok: true }),
+        'temps.login.start': (input) => (
+          started.push(input),
+          { loginId: 'L1', state: { status: 'pending', userCode: 'ABCD-1234', verificationUrl: 'https://temps.test/cli-login/ABCD-1234', expiresAt: 0 } }
+        ),
+        'temps.login.poll': () => (approved ? { status: 'approved', instanceName: 'temps.test' } : { status: 'pending', userCode: 'ABCD-1234', verificationUrl: 'https://temps.test/cli-login/ABCD-1234', expiresAt: 0 }),
+      },
+      results: { 'shell.openExternal': { opened: true } },
+    }),
+  })
+  assert.ok(view.summary().includes('Heading "Connect Temps"'))
+  assert.equal(view.find({ role: 'button', text: 'Sign in with browser' })?.disabled, true, 'needs a URL first')
+  await view.type({ label: 'Temps server URL' }, 'https://temps.test')
+  await view.press({ role: 'button', text: 'Sign in with browser' })
+  assert.deepEqual(started, [{ serverUrl: 'https://temps.test', name: null }])
+  assert.ok(view.find({ text: 'ABCD-1234' }), 'shows the code to check in the browser')
+
+  // The worker polls Temps and tells panels when the sign-in finished.
+  approved = true
+  await view.post('temps.changed', { reason: 'login' })
+  assert.ok(view.find({ text: 'Signed in to temps.test.' }))
+  assert.ok(view.find({ text: 'Ready' }), 'shows the preview once signed in')
+  clean(view)
+  await view.unmount()
+})
+
+test('a pasted token adds the instance', async () => {
+  let added: unknown = null
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': () => (added ? ready : notConnected),
+        'temps.instances': () => (added ? oneInstance : noInstances),
+        'temps.errors': { errors: [] },
+        'temps.addInstance': (input) => ((added = input), { message: 'Connected to temps.test.' }),
       },
     }),
   })
-  assert.ok(view.find({ label: 'Connect Temps' }))
-  const saveButton = view.find({ role: 'button', text: 'Save token' })
-  assert.equal(saveButton?.disabled, true, 'disabled until something is typed')
+  await view.type({ label: 'Temps server URL' }, 'https://temps.test')
+  await view.toggle({ label: 'Use an API token instead' })
+  await view.type({ label: 'API token' }, 'tk_new')
+  await view.press({ role: 'button', text: 'Add with token' })
+  assert.deepEqual(added, { serverUrl: 'https://temps.test', token: 'tk_new', name: null })
+  assert.ok(view.find({ text: 'Ready' }))
+  clean(view)
+  await view.unmount()
+})
 
-  await view.type({ label: 'Temps API token' }, 'tk_new')
-  await view.press({ role: 'button', text: 'Save token' })
-  assert.equal(saved, 'tk_new')
-  assert.ok(view.find({ text: 'Ready' }), 'refreshed after saving')
-  assert.equal(view.find({ label: 'Temps API token' }), null, 'form gone')
+test('several instances and no match: the person picks the instance and project', async () => {
+  let bound: unknown = null
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose the Temps instance and project for this repository.' }),
+        'temps.instances': (): TempsInstancesView => ({ ...twoInstances, activeInstanceId: bound ? 'b' : null }),
+        'temps.errors': { errors: [] },
+        'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on Staging.' }),
+      },
+    }),
+  })
+  assert.ok(view.summary().includes('Callout accent "Which project is this?"'))
+  await view.select({ label: 'Temps instance' }, 'b')
+  await view.press({ role: 'button', text: 'Use for this repository' })
+  assert.deepEqual(bound, { instanceId: 'b', projectSlug: null }, 'an empty slug keeps guessing from the git remote')
+  assert.ok(view.find({ text: 'This repository now uses Shop on Staging.' }))
   clean(view)
   await view.unmount()
 })
@@ -70,7 +118,7 @@ test('no token yet: the form saves it and the panel refreshes', async () => {
 test('failed build offers to send it to the agent; with no agent the button is disabled', async () => {
   const failed = { ...ready, phase: 'failed' as const, label: 'Failed', url: null }
   const view = await mount(panel, {
-    host: mockHost({ requests: { 'temps.status': { ...failed, agentCount: 0 }, 'temps.errors': { errors: [] } } }),
+    host: mockHost({ requests: { 'temps.status': { ...failed, agentCount: 0 }, 'temps.instances': oneInstance, 'temps.errors': { errors: [] } } }),
   })
   assert.equal(view.find({ role: 'button', text: 'Send build failure to agent' })?.disabled, true)
   assert.ok(view.find({ text: /Start an agent in this workspace/ }))
@@ -83,6 +131,7 @@ test('a worker error is shown, not thrown', async () => {
     host: mockHost({
       requests: {
         'temps.status': ready,
+        'temps.instances': oneInstance,
         'temps.errors': { errors: [] },
         'temps.deploy': () => {
           throw Object.assign(new Error('Temps returned 500: boom'), { code: 'action_failed' })
@@ -99,7 +148,13 @@ test('a worker error is shown, not thrown', async () => {
 test('the worker telling panels something changed refreshes the status', async () => {
   let phase: TempsStatusView['phase'] = 'ready'
   const view = await mount(panel, {
-    host: mockHost({ requests: { 'temps.status': () => ({ ...ready, phase, label: phase === 'ready' ? 'Ready' : 'Building' }), 'temps.errors': { errors: [] } } }),
+    host: mockHost({
+      requests: {
+        'temps.status': () => ({ ...ready, phase, label: phase === 'ready' ? 'Ready' : 'Building' }),
+        'temps.instances': oneInstance,
+        'temps.errors': { errors: [] },
+      },
+    }),
   })
   phase = 'building'
   await view.post('temps.changed', { reason: 'deploy' })

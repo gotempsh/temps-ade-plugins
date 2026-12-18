@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TempsClient } from '../src'
+import { TempsClient, pollDeviceLogin, startDeviceLogin } from '../src'
 import { deployment, fakeFetch, prodEnv, previewEnv, project } from './fixtures'
 
 const specPath = process.env.TEMPS_OPENAPI ?? join(import.meta.dir, '../../../../temps/packages/api/openapi.json')
@@ -43,6 +43,10 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
       'POST /projects/7/environments/2/wake': () => ({}),
       'GET /projects/7/error-groups': () => errorPage,
       'GET /projects/7/error-groups/5/events': () => errorPage,
+      'GET /projects': () => ({ projects: [] }),
+      'POST /auth/cli/logout': () => new Response(null, { status: 204 }),
+      'POST /auth/cli/device/start': () => ({ device_code: 'd', user_code: 'U', verification_uri: 'v', verification_uri_complete: 'v', expires_in: 600, interval: 1 }),
+      'POST /auth/cli/device/poll': () => ({ status: 'authorization_pending' }),
     })
     const c = new TempsClient({ baseUrl: 'https://t.test', token: 'tk', fetch: f.fetch })
     const s = await c.getBranchStatus('shop', 'feat/login')
@@ -52,6 +56,10 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
     await c.triggerDeploy(7, { branch: 'feat/login', environmentId: 2 })
     await c.rollback(7, 150)
     await c.wakeEnvironment(7, 2)
+    await c.checkAccess()
+    await c.revokeKey()
+    await startDeviceLogin('https://t.test', 'test', f.fetch)
+    await pollDeviceLogin('https://t.test', 'd', f.fetch)
 
     expect(f.calls.length).toBeGreaterThanOrEqual(10)
     for (const call of f.calls) {
@@ -65,6 +73,18 @@ run(`Temps OpenAPI contract (${specPath})`, () => {
       }
       if (call.body !== undefined) expect({ op: found!.template, takesBody: !!found!.op.requestBody }).toMatchObject({ takesBody: true })
     }
+  })
+
+  test('device sign-in: request bodies and the fields the plugin reads exist in the spec', () => {
+    expect(Object.keys(schema('CliDeviceStartRequest').properties)).toContain('client_name')
+    expect(schema('CliDevicePollRequest').required).toContain('device_code')
+    const start = schema('CliDeviceStartResponse').required
+    for (const k of ['device_code', 'user_code', 'verification_uri', 'verification_uri_complete', 'expires_in', 'interval']) expect(start).toContain(k)
+    const variants = schema('CliDevicePollResponse').oneOf as { properties: { status: { enum: string[] } }; required: string[] }[]
+    const statuses = variants.flatMap((v) => v.properties.status.enum)
+    expect(statuses.sort()).toEqual(['access_denied', 'approved', 'authorization_pending', 'expired_token', 'slow_down'])
+    const approved = variants.find((v) => v.properties.status.enum.includes('approved'))!
+    for (const k of ['api_key', 'email']) expect(approved.required).toContain(k)
   })
 
   test('trigger-pipeline body only uses fields the payload schema has', () => {

@@ -2,10 +2,18 @@
 
 export type TempsPhase = 'building' | 'ready' | 'failed' | 'inactive' | 'none'
 
+/** What the person has to fix before the panel can show anything; the panel opens its setup form for it. */
+export type TempsSetupNeed = 'server' | 'token' | 'project' | 'workspace' | null
+
 export interface TempsStatusView {
   /** False until a server URL and token are set; `problem` then says what is missing. */
   configured: boolean
   problem: string | null
+  /** Which setting `problem` is about, or null when it is not a setup problem. */
+  setup: TempsSetupNeed
+  /** The Temps instance this workspace resolved to, when there is one. */
+  instanceId: string | null
+  instanceName: string | null
   branch: string | null
   projectSlug: string | null
   phase: TempsPhase
@@ -29,4 +37,25 @@ export interface TempsErrorItem {
   errorType: string
   count: number
   lastSeen: string
+}
+
+export interface TempsInstanceItem {
+  id: string
+  name: string
+  serverUrl: string
+  email: string | null
+  minted: boolean
+  /** False when its token is missing; the person has to sign in again. */
+  signedIn: boolean
+}
+
+/** What a setup form shows: every instance, and what this workspace's repository uses. */
+export interface TempsInstancesView {
+  instances: TempsInstanceItem[]
+  /** The repository key bindings are stored under, or null without a workspace. */
+  repo: string | null
+  detectedSlug: string | null
+  binding: { instanceId: string; projectSlug: string | null } | null
+  activeInstanceId: string | null
+  activeProjectSlug: string | null
 }

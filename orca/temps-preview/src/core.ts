@@ -1,17 +1,28 @@
 // Orca-specific worker logic: the shared TempsService plus delivery into an agent's terminal.
 // src/worker.ts wires it to Orca; test/core.test.ts to fakes.
 import {
+  LoginSessions,
   TempsService,
   UserError,
+  type InstanceStore,
+  type LoginState,
   type ServiceContext,
   type TempsErrorItem,
+  type TempsInstancesView,
   type TempsStatusView,
 } from './temps-client/index'
 
 export { UserError, describeApiError } from './temps-client/index'
 
-export const TOKEN_SECRET = 'apiToken'
-const SETTINGS_HINT = 'Settings → Plugins → Temps Preview'
+/** A sign-in as the panel sees it: never the device code or the new key. */
+export type PanelLoginState =
+  | { status: 'pending'; userCode: string; verificationUrl: string; expiresAt: number }
+  | { status: 'approved'; instanceName: string }
+  | { status: 'denied' | 'expired' | 'failed'; message: string }
+
+export function forPanel(state: LoginState): PanelLoginState {
+  return state.status === 'approved' ? { status: 'approved', instanceName: state.instance.name } : state
+}
 
 export interface WorkspaceContext {
   workspaceId?: string
@@ -27,10 +38,9 @@ export interface AgentInfo {
 
 /** Everything the core needs from Orca. src/worker.ts implements it. */
 export interface CoreHost {
-  settings(): Promise<{ serverUrl?: unknown; projectSlug?: unknown }>
-  getToken(): Promise<string | null>
-  setToken(token: string): Promise<void>
-  deleteToken(): Promise<void>
+  store: InstanceStore
+  /** Shown on Temps' approval page, e.g. "Orca on dev-mac". */
+  clientName: string
   readContext(): Promise<WorkspaceContext | null>
   /** Path of the workspace checkout, to guess the project from its git remote. */
   workspacePath(workspaceId: string | undefined): Promise<string | null>
@@ -58,15 +68,11 @@ export function pickAgent(agents: AgentInfo[]): Deliverable | null {
 
 export class TempsCore {
   private readonly service: TempsService
+  private readonly logins: LoginSessions
 
   constructor(private readonly host: CoreHost) {
-    this.service = new TempsService({
-      config: async () => ({ ...(await host.settings()), token: await host.getToken() }),
-      gitRemote: host.gitRemote,
-      fetch: host.fetch,
-      now: host.now,
-      settingsHint: SETTINGS_HINT,
-    })
+    this.service = new TempsService({ store: host.store, gitRemote: host.gitRemote, fetch: host.fetch, now: host.now })
+    this.logins = new LoginSessions(host.store, { clientName: host.clientName, fetch: host.fetch, now: host.now })
   }
 
   private async context(): Promise<{ ctx: ServiceContext | null; workspaceId?: string }> {
@@ -83,14 +89,44 @@ export class TempsCore {
     return { ...view, agentCount: agents.filter((a) => a.terminalId).length }
   }
 
-  async saveToken(token: string): Promise<void> {
-    const t = token.trim()
-    if (!t) throw new UserError('The token is empty.')
-    await this.host.setToken(t)
+  async instances(): Promise<TempsInstancesView> {
+    return this.service.instances((await this.context()).ctx)
   }
 
-  clearToken(): Promise<void> {
-    return this.host.deleteToken()
+  async addInstance(input: { serverUrl: string; token: string; name?: string | null }): Promise<string> {
+    const i = await this.service.addInstance(input)
+    return `Connected to ${i.name}.`
+  }
+
+  removeInstance(id: string): Promise<void> {
+    return this.service.removeInstance(id)
+  }
+
+  async bind(input: { instanceId: string; projectSlug?: string | null }): Promise<string> {
+    return this.service.bindRepository((await this.context()).ctx, input)
+  }
+
+  async startLogin(serverUrl: string, name?: string | null): Promise<{ loginId: string; state: PanelLoginState }> {
+    try {
+      const { loginId, state } = await this.logins.start(serverUrl, name)
+      return { loginId, state: forPanel(state) }
+    } catch (e) {
+      if (e instanceof UserError) throw e
+      const status = (e as { status?: number }).status
+      throw new UserError(
+        status === 404
+          ? 'This Temps server does not support browser sign-in yet. Paste an API token instead.'
+          : `Could not start the sign-in: ${(e as Error).message}`,
+      )
+    }
+  }
+
+  async pollLogin(loginId: string): Promise<PanelLoginState> {
+    return forPanel(await this.logins.poll(loginId))
+  }
+
+  cancelLogin(loginId: string): void {
+    this.logins.cancel(loginId)
   }
 
   async deploy(): Promise<string> {

@@ -2,7 +2,7 @@
 // against a real Temps server seeded by scripts/live/seed.ts.
 //   bun scripts/live/check.ts /tmp/temps-ade-it.json
 import { readFileSync } from 'node:fs'
-import { TempsClient, TempsService, phaseOf } from '../../packages/temps-client/src'
+import { TempsClient, memoryStore, phaseOf, type TempsInstance } from '../../packages/temps-client/src'
 import { TempsCore, type CoreHost } from '../../orca/temps-preview/src/core'
 import { createHandlers } from '../../paseo/temps-preview/server/handlers'
 import { statusView } from '../../paseo/temps-preview/shared/contracts'
@@ -12,6 +12,10 @@ const seed = JSON.parse(readFileSync(process.argv[2] ?? '/tmp/temps-ade-it.json'
   deployments: { first: number; second: number; failed: number }
 }
 const token = readFileSync(seed.keyFile, 'utf8').trim()
+/** The seeded project has no git checkout, so the "workspace" is a path bound to the project. */
+const REPO_PATH = '/tmp/ade-it-repo'
+const instance: TempsInstance = { id: 'it', name: 'local-temps', serverUrl: seed.serverUrl, email: null, minted: false }
+const bound = { [`path:${REPO_PATH}`]: { instanceId: 'it', projectSlug: seed.projectSlug } }
 
 let failures = 0
 async function check(name: string, fn: () => Promise<void>) {
@@ -78,17 +82,18 @@ await check('a wrong token gets 401 from real Temps', async () => {
 
 console.log('\nOrca worker core against real Temps (Orca host faked, Temps real)')
 const sent: { terminalId: string; text: string }[] = []
-const orcaHost: CoreHost = {
-  settings: async () => ({ serverUrl: seed.serverUrl, projectSlug: seed.projectSlug }),
-  getToken: async () => token,
-  setToken: async () => {},
-  deleteToken: async () => {},
-  readContext: async () => ({ workspaceId: 'ws1', branch: seed.branch, terminals: [{ id: 't1' }] }),
-  workspacePath: async () => null,
-  gitRemote: async () => null,
-  listAgents: async () => [{ terminalId: 't1', state: 'waiting', title: 'Claude' }],
-  sendText: async (terminalId, text) => (sent.push({ terminalId, text }), true),
+function orcaHostWith(store: CoreHost['store']): CoreHost {
+  return {
+    store,
+    clientName: 'Orca live check',
+    readContext: async () => ({ workspaceId: 'ws1', branch: seed.branch, terminals: [{ id: 't1' }] }),
+    workspacePath: async () => REPO_PATH,
+    gitRemote: async () => null,
+    listAgents: async () => [{ terminalId: 't1', state: 'waiting', title: 'Claude' }],
+    sendText: async (terminalId, text) => (sent.push({ terminalId, text }), true),
+  }
 }
+const orcaHost = orcaHostWith(memoryStore({ instances: [instance], tokens: { it: token }, bindings: bound }))
 const core = new TempsCore(orcaHost)
 await check('panel status', async () => {
   const s = await core.status()
@@ -112,10 +117,10 @@ await check('send error types the real stack trace into the agent', async () => 
 
 console.log('\nPaseo server handlers against real Temps')
 const h = createHandlers({
-  readSettings: async () => ({ serverUrl: seed.serverUrl, projectSlug: seed.projectSlug, token }),
+  readSettings: async () => ({ values: { instances: [{ ...instance, token }], bindings: bound }, revision: 'r1' }),
   gitRemote: async () => null,
 })
-const ws = { branch: seed.branch, directory: null }
+const ws = { branch: seed.branch, directory: REPO_PATH }
 await check('status satisfies the RPC schema', async () => {
   const s = statusView.parse(await h.status(ws))
   assert(s.phase === 'failed', show(s))
@@ -127,6 +132,73 @@ await check('error message and build failure message', async () => {
   const b = await h.buildFailureMessage(ws)
   assert(b.text.includes('Build log'), b.text.slice(0, 300))
 })
+
+console.log('\nSeveral instances against real Temps')
+await check('the instance that has the project is found, skipping one that rejects its token', async () => {
+  // Same server under two names; the first one's token is wrong, so probing must move on.
+  const other: TempsInstance = { ...instance, id: 'stale', name: 'stale-key', serverUrl: seed.serverUrl.replace('127.0.0.1', 'localhost') }
+  const store = memoryStore({ instances: [other, instance], tokens: { stale: 'tk_not_a_real_key', it: token } })
+  const c = new TempsCore({ ...orcaHostWith(store), gitRemote: async () => `https://git.example.test/acme/${seed.projectSlug}.git` })
+  const s = await c.status()
+  assert(s.instanceId === 'it' && s.phase !== 'none', show(s))
+  assert(store.bound.get(`git.example.test/acme/${seed.projectSlug}`)?.instanceId === 'it', show([...store.bound]))
+})
+
+// Approving needs a browser session; the admin's login stands in for the person in the browser.
+const adminEmail = process.env.TEMPS_ADMIN_EMAIL
+const adminPasswordFile = process.env.TEMPS_ADMIN_PASSWORD_FILE
+console.log('\nBrowser sign-in against real Temps (approval done with the admin session)')
+if (!adminEmail || !adminPasswordFile) {
+  console.log('  - skipped: set TEMPS_ADMIN_EMAIL and TEMPS_ADMIN_PASSWORD_FILE to approve a sign-in')
+} else {
+  await check('sign in, approve, use the new key, then remove the instance and the key is revoked', async () => {
+    const login = await fetch(`${seed.serverUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: adminEmail, password: readFileSync(adminPasswordFile, 'utf8').trim() }),
+    })
+    assert(login.ok, `admin login: ${login.status}`)
+    const cookie = login.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
+
+    const store = memoryStore()
+    const c = new TempsCore(orcaHostWith(store))
+    assert((await c.status()).setup === 'server', 'starts unconnected')
+    const { loginId, state } = await c.startLogin(seed.serverUrl, 'Signed-in Temps')
+    assert(state.status === 'pending', show(state))
+    console.log(`      code ${state.userCode}, page ${state.verificationUrl}`)
+    assert(state.verificationUrl.includes(state.userCode), 'the page link carries the code')
+
+    const approve = await fetch(`${seed.serverUrl}/api/auth/cli/device/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ user_code: state.userCode }),
+    })
+    assert(approve.ok, `approve: ${approve.status} ${await approve.text()}`)
+
+    let done = await c.pollLogin(loginId)
+    for (let i = 0; i < 20 && done.status === 'pending'; i++) {
+      await new Promise((r) => setTimeout(r, 1000))
+      done = await c.pollLogin(loginId)
+    }
+    assert(done.status === 'approved' && done.instanceName === 'Signed-in Temps', show(done))
+    const [saved] = await store.list()
+    assert(saved?.minted && saved.email === adminEmail, show(saved))
+    const minted = store.tokens.get(saved.id)!
+    assert(minted.startsWith('tk_'), 'a Temps API key was stored')
+    console.log(`      approved as ${saved.email}; key stored, not shown`)
+
+    // One instance, no git remote: choose the project, then the panel shows the preview.
+    assert((await c.status()).setup === 'project', 'asks for the project')
+    console.log(`      ${await c.bind({ instanceId: saved.id, projectSlug: seed.projectSlug })}`)
+    const s = await c.status()
+    assert(s.configured && !s.problem && s.instanceName === 'Signed-in Temps', show(s))
+
+    await c.removeInstance(saved.id)
+    const after = await fetch(`${seed.serverUrl}/api/projects?page=1&per_page=1`, { headers: { authorization: `Bearer ${minted}` } })
+    assert(after.status === 401, `the removed instance's key should be revoked, got ${after.status}`)
+    assert((await store.list()).length === 0 && store.bound.size === 0, 'instance and binding removed')
+  })
+}
 
 // Writes last: they change what the earlier checks read.
 console.log('\nActions against real Temps')

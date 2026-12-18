@@ -1,9 +1,31 @@
 // The plugin's worker: Orca runs it in Node on the Orca host. It owns the network calls and the
-// API token, which never reaches the panel. Bundled to dist/worker.mjs (see package.json).
+// API tokens, which never reach the panel.
 import { execFile } from 'node:child_process'
+import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { TOKEN_SECRET, TempsCore, UserError, describeApiError, type CoreHost } from './core'
+import { TempsCore, UserError, describeApiError, type CoreHost } from './core'
+import type { InstanceStore, ProjectBinding, TempsInstance } from './temps-client/index'
 import './protocol'
+
+/** Instances and per-repository choices in the plugin's storage; tokens in Orca's encrypted secrets. */
+export function orcaStore(orca: OrcaWorkerApi): InstanceStore {
+  const tokenKey = (id: string) => `token:${id}`
+  const bindings = async () => ((await orca.storage.get('bindings')) ?? {}) as unknown as Record<string, ProjectBinding>
+  return {
+    list: async () => ((await orca.storage.get('instances')) ?? []) as unknown as TempsInstance[],
+    save: (instances) => orca.storage.set('instances', instances as unknown as never),
+    getToken: (id) => orca.secrets.get(tokenKey(id)),
+    setToken: (id, token) => orca.secrets.set(tokenKey(id), token),
+    deleteToken: (id) => orca.secrets.delete(tokenKey(id)),
+    bindings,
+    async bind(repo, binding) {
+      const all = await bindings()
+      if (binding) all[repo] = binding
+      else delete all[repo]
+      await orca.storage.set('bindings', all as unknown as never)
+    },
+  }
+}
 
 function gitRemote(path: string): Promise<string | null> {
   return new Promise((resolve) => {
@@ -15,10 +37,8 @@ function gitRemote(path: string): Promise<string | null> {
 
 export function orcaHost(orca: OrcaWorkerApi): CoreHost {
   return {
-    settings: () => orca.settings.get(),
-    getToken: () => orca.secrets.get(TOKEN_SECRET),
-    setToken: (t) => orca.secrets.set(TOKEN_SECRET, t),
-    deleteToken: () => orca.secrets.delete(TOKEN_SECRET),
+    store: orcaStore(orca),
+    clientName: `Orca on ${hostname() || 'this computer'}`,
     readContext: () => orca.host.call('workspace.readContext'),
     async workspacePath(workspaceId) {
       if (!workspaceId) return null
@@ -42,7 +62,7 @@ function guard<T>(orca: OrcaWorkerApi, fn: () => Promise<T>): Promise<T> {
   return fn().catch((e) => {
     if (e instanceof UserError) throw e
     orca.log(`temps-preview: ${(e as Error)?.stack ?? e}`)
-    throw Object.assign(new Error(describeApiError(e, '', 'Settings → Plugins → Temps Preview')), { code: 'action_failed' })
+    throw Object.assign(new Error(describeApiError(e, '')), { code: 'action_failed' })
   })
 }
 
@@ -52,17 +72,53 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('temps.status', () => guard(orca, () => core.status()))
   orca.panels.handle('temps.errors', () => guard(orca, async () => ({ errors: await core.errors() })))
-  orca.panels.handle('temps.saveToken', ({ token }) =>
+  orca.panels.handle('temps.instances', () => guard(orca, () => core.instances()))
+  orca.panels.handle('temps.addInstance', (input) =>
     guard(orca, async () => {
-      await core.saveToken(token)
-      changed('token')
-      return { ok: true as const }
+      const message = await core.addInstance(input)
+      changed('instances')
+      return { message }
     }),
   )
-  orca.panels.handle('temps.clearToken', () =>
+  orca.panels.handle('temps.removeInstance', ({ id }) =>
     guard(orca, async () => {
-      await core.clearToken()
-      changed('token')
+      await core.removeInstance(id)
+      changed('instances')
+      return { message: 'Instance removed.' }
+    }),
+  )
+  orca.panels.handle('temps.bind', (input) =>
+    guard(orca, async () => {
+      const message = await core.bind(input)
+      changed('bind')
+      return { message }
+    }),
+  )
+  // The worker keeps polling Temps after a sign-in starts, so it completes even if the panel is
+  // hidden; panels hear about the outcome through 'temps.changed'.
+  orca.panels.handle('temps.login.start', ({ serverUrl, name }) =>
+    guard(orca, async () => {
+      const started = await core.startLogin(serverUrl, name)
+      const timer = setInterval(async () => {
+        const state = await core.pollLogin(started.loginId).catch(() => null)
+        if (state?.status === 'pending') return
+        clearInterval(timer)
+        changed('login')
+      }, 1000)
+      timer.unref?.()
+      return started
+    }),
+  )
+  orca.panels.handle('temps.login.poll', ({ loginId }) =>
+    guard(orca, async () => {
+      const state = await core.pollLogin(loginId)
+      if (state.status === 'approved') changed('login')
+      return state
+    }),
+  )
+  orca.panels.handle('temps.login.cancel', ({ loginId }) =>
+    guard(orca, async () => {
+      core.cancelLogin(loginId)
       return { ok: true as const }
     }),
   )

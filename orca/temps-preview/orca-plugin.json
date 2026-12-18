@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "temps-preview",
   "name": "Temps Preview",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "See the Temps preview for the branch you're on, deploy or roll back, and send build failures and runtime errors straight to your agent.",
   "icon": "assets/icon.png",
   "author": {
@@ -13,7 +13,7 @@
   "homepage": "https://temps.sh",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.247"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -23,33 +23,19 @@
       {
         "id": "temps-preview",
         "title": "Temps",
-        "icon": "rocket",
+        "icon": {
+          "path": "M129.5 45L189.5 12V93H233.5V140H189.5V250Q189.5 278 215.5 278L235.5 276L238.5 318Q215.5 328 189.5 328Q129.5 328 129.5 260V140H101.5V93H129.5Z",
+          "viewBox": "0 0 340 340",
+          "mode": "fill"
+        },
         "entry": "src/panel.tsx",
         "ui": "components"
-      }
-    ],
-    "settings": [
-      {
-        "key": "serverUrl",
-        "title": "Temps server URL",
-        "type": "string",
-        "default": "",
-        "placeholder": "https://temps.example.com",
-        "description": "Where your Temps dashboard runs. The API token is entered in the Temps panel and kept in encrypted secrets."
-      },
-      {
-        "key": "projectSlug",
-        "title": "Project slug",
-        "type": "string",
-        "default": "",
-        "placeholder": "Guessed from the git remote when empty",
-        "description": "The Temps project this repository deploys to."
       }
     ]
   },
   "capabilities": [
     {
-      "kind": "settings:own"
+      "kind": "storage:own"
     },
     {
       "kind": "secrets:own"

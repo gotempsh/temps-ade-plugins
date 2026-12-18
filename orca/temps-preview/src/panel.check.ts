@@ -1,43 +1,45 @@
 // `orca plugin check .` renders the panel once per scenario with these stand-in worker answers.
 import { defineCheck } from 'orca/testing'
-import type { TempsStatusView } from './temps-client/view'
+import { noInstances, notConnected, oneInstance, ready, twoInstances } from './test-fixtures'
 
-const ready: TempsStatusView = {
-  configured: true, problem: null, branch: 'feat/login', projectSlug: 'shop', phase: 'ready', label: 'Ready',
-  summary: '', environmentName: 'feat-login', url: 'https://feat-login.shop.test',
-  dashboardUrl: 'https://temps.test/projects/shop/deployments/300', commit: 'abcdef1', commitMessage: 'Fix login',
-  previousDeploymentId: 299, agentCount: 1, checkedAt: 0,
-}
+const noErrors = { errors: [] }
 
 export default defineCheck({
-  notConfigured: {
+  notConnected: {
+    requests: { 'temps.status': notConnected, 'temps.instances': noInstances, 'temps.errors': noErrors },
+  },
+  chooseProject: {
     requests: {
-      'temps.status': { ...ready, configured: false, problem: 'Set your Temps server URL in Settings → Plugins → Temps Preview.', phase: 'none', label: 'No deployment', environmentName: null, url: null },
-      'temps.errors': { errors: [] },
+      'temps.status': { ...notConnected, setup: 'project', problem: 'None of your Temps instances has a project "shop". Choose the instance and project for this repository.' },
+      'temps.instances': { ...twoInstances, activeInstanceId: null },
+      'temps.errors': noErrors,
     },
   },
-  needsToken: {
+  signedOut: {
     requests: {
-      'temps.status': { ...ready, configured: false, problem: 'Add a Temps API token.', phase: 'none', label: 'No deployment' },
-      'temps.errors': { errors: [] },
+      'temps.status': { ...notConnected, setup: 'token', instanceId: 'a', instanceName: 'temps.test', problem: 'temps.test rejected the API token. Sign in again.' },
+      'temps.instances': oneInstance,
+      'temps.errors': noErrors,
     },
   },
   ready: {
     requests: {
       'temps.status': ready,
-      'temps.errors': { errors: [{ id: 5, title: 'Cannot read properties of undefined', errorType: 'TypeError', count: 12, lastSeen: '2026-12-17T10:00:00Z' }] },
+      'temps.instances': oneInstance,
+      'temps.errors': { errors: [{ id: 5, title: 'TypeError: Cannot read properties of undefined', errorType: 'TypeError', count: 12, lastSeen: '2026-12-17T10:00:00Z' }] },
     },
   },
+  readyWithTwoInstances: {
+    requests: { 'temps.status': ready, 'temps.instances': twoInstances, 'temps.errors': noErrors },
+  },
   buildFailed: {
-    requests: {
-      'temps.status': { ...ready, phase: 'failed', label: 'Failed', url: null },
-      'temps.errors': { errors: [] },
-    },
+    requests: { 'temps.status': { ...ready, phase: 'failed', label: 'Failed', url: null }, 'temps.instances': oneInstance, 'temps.errors': noErrors },
   },
   noEnvironment: {
     requests: {
       'temps.status': { ...ready, phase: 'none', label: 'No deployment', environmentName: null, url: null, dashboardUrl: null, previousDeploymentId: null },
-      'temps.errors': { errors: [] },
+      'temps.instances': oneInstance,
+      'temps.errors': noErrors,
     },
   },
 })

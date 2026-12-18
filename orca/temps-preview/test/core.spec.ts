@@ -1,20 +1,25 @@
 import { describe, expect, test } from 'bun:test'
 import { TempsCore, asPaste, pickAgent, type AgentInfo, type CoreHost } from '../src/core'
+import { memoryStore, type ProjectBinding, type TempsInstance } from '../src/temps-client/index'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
+const prod: TempsInstance = { id: 'a', name: 'temps.test', serverUrl: 'https://temps.test', email: null, minted: false }
+
 interface FakeState {
-  settings: Record<string, unknown>
-  token: string | null
+  instances: TempsInstance[]
+  tokens: Record<string, string>
+  bindings: Record<string, ProjectBinding>
   ctx: Awaited<ReturnType<CoreHost['readContext']>>
   remote: string | null
   agents: AgentInfo[]
   sent: { terminalId: string; text: string }[]
 }
 
-function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetch>[0] = {}) {
+function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetch>[0] = {}, fetchImpl?: typeof fetch) {
   const st: FakeState = {
-    settings: { serverUrl: 'https://temps.test', projectSlug: '' },
-    token: 'tk_secret',
+    instances: [prod],
+    tokens: { a: 'tk_secret' },
+    bindings: {},
     ctx: { workspaceId: 'ws1', branch: 'feat/login', terminals: [{ id: 't1' }] },
     remote: 'git@github.com:acme/shop.git',
     agents: [{ terminalId: 't1', state: 'waiting', title: 'Claude' }],
@@ -22,11 +27,10 @@ function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetc
     ...over,
   }
   const api = fakeFetch(routes)
+  const store = memoryStore({ instances: st.instances, tokens: st.tokens, bindings: st.bindings })
   const host: CoreHost = {
-    settings: async () => st.settings,
-    getToken: async () => st.token,
-    setToken: async (t) => void (st.token = t),
-    deleteToken: async () => void (st.token = null),
+    store,
+    clientName: 'Orca on test',
     readContext: async () => st.ctx,
     workspacePath: async (id) => (id === 'ws1' ? '/repo' : null),
     gitRemote: async () => st.remote,
@@ -35,10 +39,10 @@ function setup(over: Partial<FakeState> = {}, routes: Parameters<typeof fakeFetc
       st.sent.push({ terminalId, text })
       return true
     },
-    fetch: api.fetch,
+    fetch: fetchImpl ?? api.fetch,
     now: () => 1000,
   }
-  return { core: new TempsCore(host), st, api }
+  return { core: new TempsCore(host), st, api, store }
 }
 
 const base = {
@@ -49,49 +53,117 @@ const deploys = (...d: ReturnType<typeof deployment>[]) => ({
   'GET /projects/7/deployments': () => ({ deployments: d, total: d.length, page: 1, per_page: 10 }),
 })
 
-describe('configuration problems', () => {
-  test('missing server URL', async () => {
-    const { core } = setup({ settings: {} })
-    const s = await core.status()
-    expect(s.configured).toBe(false)
-    expect(s.problem).toContain('server URL')
+describe('setup problems', () => {
+  test('no instance yet asks to connect one', async () => {
+    const { core } = setup({ instances: [], tokens: {} })
+    expect(await core.status()).toMatchObject({ configured: false, setup: 'server' })
   })
 
-  test('missing token asks for one', async () => {
-    const { core } = setup({ token: null })
-    expect((await core.status()).problem).toContain('token')
+  test('an instance without a token asks to sign in to it again', async () => {
+    const { core } = setup({ tokens: {} })
+    expect(await core.status()).toMatchObject({ setup: 'token', problem: 'Sign in to temps.test again.', instanceName: 'temps.test' })
   })
 
   test('no focused workspace', async () => {
     const { core } = setup({ ctx: null })
-    expect((await core.status()).problem).toContain('Open a workspace')
+    expect(await core.status()).toMatchObject({ setup: 'workspace' })
   })
 
-  test('no remote and no slug setting', async () => {
+  test('no remote and no chosen project asks which project it is', async () => {
     const { core } = setup({ remote: null })
-    expect((await core.status()).problem).toContain('Project slug')
+    expect(await core.status()).toMatchObject({ setup: 'project' })
   })
 
   test('bad token is reported as such, not as a crash', async () => {
     const { core } = setup({}, { 'GET /projects/by-slug/shop': () => new Response('nope', { status: 401 }) })
     const s = await core.status()
     expect(s.configured).toBe(true)
-    expect(s.problem).toBe('Temps rejected the API token. Replace it.')
+    expect(s).toMatchObject({ setup: 'token', problem: 'temps.test rejected the API token. Sign in again.' })
   })
 
   test('unknown project slug', async () => {
     const { core } = setup({}, { 'GET /projects/by-slug/shop': () => new Response('{}', { status: 404 }) })
-    expect((await core.status()).problem).toContain('No Temps project "shop"')
+    expect(await core.status()).toMatchObject({ setup: 'project', problem: 'temps.test has no project "shop". Choose the project for this repository.' })
   })
 
-  test('slug setting wins over the git remote', async () => {
-    const { core, api } = setup({ settings: { serverUrl: 'https://temps.test', projectSlug: 'other' } }, {
+  test('a chosen project wins over the git remote', async () => {
+    const { core, api } = setup({ bindings: { 'github.com/acme/shop': { instanceId: 'a', projectSlug: 'other' } } }, {
       'GET /projects/by-slug/other': () => project,
       'GET /projects/7/environments': () => [],
     })
     const s = await core.status()
     expect(s.projectSlug).toBe('other')
     expect(api.calls[0]!.url).toContain('/by-slug/other')
+  })
+})
+
+describe('several instances', () => {
+  const staging: TempsInstance = { id: 'b', name: 'Staging', serverUrl: 'https://staging.test', email: null, minted: false }
+  /** Only staging has the project; each instance accepts only its own token. */
+  function twoServers(): { fetch: typeof fetch; calls: string[] } {
+    const calls: string[] = []
+    const fn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      const auth = new Headers(init?.headers).get('authorization')
+      calls.push(`${url.host} ${url.pathname}`)
+      const own = url.host === 'staging.test' ? 'Bearer tk_b' : 'Bearer tk_a'
+      if (auth !== own) return new Response('unauthorized', { status: 401 })
+      const p = url.pathname.replace(/^\/api/, '')
+      if (url.host === 'staging.test' && p === '/projects/by-slug/shop') return Response.json(project)
+      if (url.host === 'staging.test' && p === '/projects/7/environments') return Response.json([previewEnv])
+      if (url.host === 'staging.test' && p === '/projects/7/deployments') {
+        return Response.json({ deployments: [deployment({ status: 'completed' })], total: 1, page: 1, per_page: 10 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    return { fetch: fn, calls }
+  }
+
+  test('the instance that has the project is found and remembered for the repository', async () => {
+    const net = twoServers()
+    const { core, store } = setup({ instances: [prod, staging], tokens: { a: 'tk_a', b: 'tk_b' } }, {}, net.fetch)
+    const s = await core.status()
+    expect(s).toMatchObject({ phase: 'ready', instanceId: 'b', instanceName: 'Staging' })
+    expect(store.bound.get('github.com/acme/shop')).toEqual({ instanceId: 'b', projectSlug: null })
+
+    net.calls.length = 0
+    await core.status()
+    expect(net.calls.some((c) => c.startsWith('temps.test'))).toBe(false)
+  })
+
+  test('when no instance has the project, the person is asked to choose', async () => {
+    const net = twoServers()
+    const { core } = setup({ instances: [prod, staging], tokens: { a: 'tk_a', b: 'tk_b' }, remote: 'git@github.com:acme/blog.git' }, {}, net.fetch)
+    expect(await core.status()).toMatchObject({ setup: 'project', problem: expect.stringContaining('"blog"') })
+  })
+
+  test('binding checks the project on that instance before saving it', async () => {
+    const net = twoServers()
+    const { core, store } = setup({ instances: [prod, staging], tokens: { a: 'tk_a', b: 'tk_b' } }, {}, net.fetch)
+    await expect(core.bind({ instanceId: 'a', projectSlug: 'shop' })).rejects.toThrow('temps.test has no project "shop"')
+    expect(store.bound.size).toBe(0)
+    expect(await core.bind({ instanceId: 'b', projectSlug: '' })).toBe('This repository now uses Shop on Staging.')
+    expect(store.bound.get('github.com/acme/shop')).toEqual({ instanceId: 'b', projectSlug: null })
+  })
+
+  test('removing an instance drops its token and the repositories bound to it', async () => {
+    const { core, store } = setup({
+      instances: [prod, staging],
+      tokens: { a: 'tk_a', b: 'tk_b' },
+      bindings: { 'github.com/acme/shop': { instanceId: 'b', projectSlug: null } },
+    })
+    await core.removeInstance('b')
+    expect((await store.list()).map((i) => i.id)).toEqual(['a'])
+    expect(store.tokens.has('b')).toBe(false)
+    expect(store.bound.size).toBe(0)
+  })
+
+  test('instances view never includes tokens', async () => {
+    const { core } = setup({ instances: [prod, staging], tokens: { a: 'tk_a' } })
+    const v = await core.instances()
+    expect(v.instances.map((i) => [i.id, i.signedIn])).toEqual([['a', true], ['b', false]])
+    expect(v).toMatchObject({ repo: 'github.com/acme/shop', detectedSlug: 'shop' })
+    expect(JSON.stringify(v)).not.toContain('tk_')
   })
 })
 
@@ -138,17 +210,17 @@ describe('actions', () => {
   })
 
   test('deploy without a token is a readable error', async () => {
-    const { core } = setup({ token: null })
-    await expect(core.deploy()).rejects.toThrow('Add a Temps API token')
+    const { core } = setup({ tokens: {} })
+    await expect(core.deploy()).rejects.toThrow('Sign in to temps.test again.')
   })
 
-  test('saveToken trims and rejects empty', async () => {
-    const { core, st } = setup({ token: null })
-    await core.saveToken('  tk_new  ')
-    expect(st.token).toBe('tk_new')
-    await expect(core.saveToken('   ')).rejects.toThrow('empty')
-    await core.clearToken()
-    expect(st.token).toBeNull()
+  test('addInstance checks the token and rejects an empty one', async () => {
+    const { core, store } = setup({ instances: [], tokens: {} }, { 'GET /projects': () => ({ projects: [] }) })
+    await expect(core.addInstance({ serverUrl: 'https://temps.test', token: '  ' })).rejects.toThrow('Paste an API token')
+    expect(await core.addInstance({ serverUrl: 'https://temps.test/api/', token: ' tk_new ' })).toBe('Connected to temps.test.')
+    const [i] = await store.list()
+    expect(i).toMatchObject({ serverUrl: 'https://temps.test', name: 'temps.test', minted: false })
+    expect(store.tokens.get(i!.id)).toBe('tk_new')
   })
 
   test('send error pastes a formatted message into the idle agent without pressing Enter', async () => {

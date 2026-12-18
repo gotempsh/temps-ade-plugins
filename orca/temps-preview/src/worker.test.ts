@@ -23,9 +23,18 @@ function fakeTemps(): { calls: string[]; restore(): void } {
     const method = init?.method ?? 'GET'
     const auth = new Headers(init?.headers).get('authorization')
     calls.push(`${method} ${url.pathname}`)
-    if (auth !== 'Bearer tk_test') return new Response('unauthorized', { status: 401 })
     const p = url.pathname.replace(/^\/api/, '')
     const json = (v: unknown) => Response.json(v)
+    // Browser sign-in needs no token: start a session, then approve it on the first poll.
+    if (p === '/auth/cli/device/start' && method === 'POST') {
+      return json({ device_code: 'dev-secret', user_code: 'ABCD-1234', verification_uri: 'https://temps.test/cli-login', verification_uri_complete: 'https://temps.test/cli-login/ABCD-1234', expires_in: 600, interval: 1 })
+    }
+    if (p === '/auth/cli/device/poll' && method === 'POST') {
+      return json({ status: 'approved', api_key: 'tk_test', email: 'dev@temps.test', role: 'admin', key_prefix: 'tk_te', user_id: 1 })
+    }
+    if (auth !== 'Bearer tk_test') return new Response('unauthorized', { status: 401 })
+    if (p === '/auth/cli/logout' && method === 'POST') return new Response(null, { status: 204 })
+    if (p === '/projects') return json({ projects: [project], total: 1 })
     if (p === '/projects/by-slug/shop') return json(project)
     if (p === '/projects/7/environments') return json([env])
     if (p === '/projects/7/deployments') return json({ deployments: [dep(300, 'completed'), dep(299, 'deployed')], total: 2, page: 1, per_page: 10 })
@@ -44,10 +53,14 @@ function fakeTemps(): { calls: string[]; restore(): void } {
   return { calls, restore: () => void (globalThis.fetch = real) }
 }
 
-function host(overrides: { secrets?: Record<string, string>; agents?: unknown[] } = {}) {
+const instance = { id: 'a', name: 'temps.test', serverUrl: 'https://temps.test', email: null, minted: false }
+/** The workspace below has no git remote, so the repository is keyed by its path. */
+const REPO = 'path:/tmp/no-such-repo'
+
+function host(overrides: { secrets?: Record<string, string>; agents?: unknown[]; storage?: Record<string, never> } = {}) {
   return mockHost({
-    settings: { serverUrl: 'https://temps.test', projectSlug: 'shop' },
-    secrets: overrides.secrets ?? { apiToken: 'tk_test' },
+    storage: overrides.storage ?? ({ instances: [instance], bindings: { [REPO]: { instanceId: 'a', projectSlug: 'shop' } } } as never),
+    secrets: overrides.secrets ?? { 'token:a': 'tk_test' },
     results: {
       'workspace.readContext': { workspaceId: 'ws1', branch: 'feat/login', displayName: 'feat/login', terminals: [{ id: 't1' }] },
       'workspace.list': { workspaces: [{ id: 'ws1', kind: 'worktree', name: 'feat/login', path: '/tmp/no-such-repo', branch: 'feat/login', hostId: 'local' }], truncated: false },
@@ -57,7 +70,7 @@ function host(overrides: { secrets?: Record<string, string>; agents?: unknown[] 
   })
 }
 
-test('status reads settings, secret and workspace, and Orca refuses nothing', async () => {
+test('status reads the instance, its secret and the workspace, and Orca refuses nothing', async () => {
   const temps = fakeTemps()
   try {
     const worker = await mountWorker(main, { host: host() })
@@ -76,15 +89,59 @@ test('status reads settings, secret and workspace, and Orca refuses nothing', as
   }
 })
 
-test('without a token the panel is asked for one, and saving it stores a secret and tells panels', async () => {
+test('with nothing set up, the panel is asked to connect; a token is checked before it is stored', async () => {
   const temps = fakeTemps()
   try {
-    const worker = await mountWorker(main, { host: host({ secrets: {} }) })
-    assert.match((await worker.request('temps.status')).problem ?? '', /token/)
-    await worker.request('temps.saveToken', { token: '  tk_test ' })
-    assert.equal(worker.host.data().secrets.apiToken, 'tk_test')
-    assert.deepEqual(worker.posts.at(-1), { event: 'temps.changed', payload: { reason: 'token' } })
-    assert.equal((await worker.request('temps.status')).configured, true)
+    const worker = await mountWorker(main, { host: host({ storage: {} as never, secrets: {} }) })
+    assert.equal((await worker.request('temps.status')).setup, 'server')
+
+    const bad = await worker
+      .request('temps.addInstance', { serverUrl: 'https://temps.test', token: 'tk_wrong' })
+      .then(() => null, (e: { message: string }) => e)
+    assert.match(bad?.message ?? '', /temps.test rejected that API token/)
+    assert.deepEqual(worker.host.data().secrets, {}, 'nothing stored for a rejected token')
+
+    const { message } = await worker.request('temps.addInstance', { serverUrl: 'https://temps.test/', token: ' tk_test ', name: 'Staging' })
+    assert.equal(message, 'Connected to Staging.')
+    const [saved] = worker.host.data().storage.instances as { id: string; name: string; serverUrl: string }[]
+    assert.equal(saved?.serverUrl, 'https://temps.test')
+    assert.equal(worker.host.data().secrets[`token:${saved?.id}`], 'tk_test')
+    assert.deepEqual(worker.posts.at(-1), { event: 'temps.changed', payload: { reason: 'instances' } })
+
+    // One instance, but this checkout has no git remote: the panel asks which project it is.
+    assert.equal((await worker.request('temps.status')).setup, 'project')
+    assert.match((await worker.request('temps.bind', { instanceId: saved!.id, projectSlug: 'shop' })).message, /uses Shop on Staging/)
+    assert.equal((await worker.request('temps.status')).phase, 'ready')
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  } finally {
+    temps.restore()
+  }
+})
+
+test('browser sign-in stores the new key in secrets and never hands it to the panel', async () => {
+  const temps = fakeTemps()
+  try {
+    const worker = await mountWorker(main, { host: host({ storage: {} as never, secrets: {} }) })
+    const { loginId, state } = await worker.request('temps.login.start', { serverUrl: 'https://temps.test' })
+    assert.deepEqual(state, { status: 'pending', userCode: 'ABCD-1234', verificationUrl: 'https://temps.test/cli-login/ABCD-1234', expiresAt: state.status === 'pending' ? state.expiresAt : 0 })
+    assert.equal((await worker.request('temps.login.poll', { loginId })).status, 'pending', 'waits for the interval Temps asked for')
+
+    await new Promise((r) => setTimeout(r, 1100))
+    const done = await worker.request('temps.login.poll', { loginId })
+    assert.deepEqual(done, { status: 'approved', instanceName: 'temps.test' })
+    const [saved] = worker.host.data().storage.instances as { id: string; email: string; minted: boolean }[]
+    assert.equal(saved?.email, 'dev@temps.test')
+    assert.equal(saved?.minted, true)
+    assert.equal(worker.host.data().secrets[`token:${saved?.id}`], 'tk_test')
+    assert.ok(!JSON.stringify([state, done]).includes('tk_test') && !JSON.stringify([state, done]).includes('dev-secret'))
+    assert.deepEqual(worker.posts.at(-1), { event: 'temps.changed', payload: { reason: 'login' } })
+
+    // Removing an instance whose key sign-in created revokes that key.
+    await worker.request('temps.removeInstance', { id: saved!.id })
+    assert.ok(temps.calls.includes('POST /api/auth/cli/logout'))
+    assert.deepEqual(worker.host.data().secrets, {})
+    assert.deepEqual(worker.host.data().storage.instances, [])
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   } finally {
@@ -141,10 +198,11 @@ test('with no agent, sending fails with a readable action_failed error and types
 test('a rejected token is reported, not thrown', async () => {
   const temps = fakeTemps()
   try {
-    const worker = await mountWorker(main, { host: host({ secrets: { apiToken: 'tk_wrong' } }) })
+    const worker = await mountWorker(main, { host: host({ secrets: { 'token:a': 'tk_wrong' } }) })
     const s = await worker.request('temps.status')
     assert.equal(s.configured, true)
-    assert.match(s.problem ?? '', /rejected the API token/)
+    assert.equal(s.setup, 'token')
+    assert.match(s.problem ?? '', /temps.test rejected the API token/)
     await worker.deactivate()
   } finally {
     temps.restore()

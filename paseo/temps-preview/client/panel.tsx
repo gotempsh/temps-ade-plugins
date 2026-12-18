@@ -9,11 +9,14 @@ import {
   deployRpc,
   errorMessageRpc,
   errorsRpc,
+  instancesRpc,
   rollbackRpc,
   statusRpc,
   type ErrorItem,
+  type InstancesView,
   type StatusView,
 } from '../shared/contracts'
+import { BindCard, ConnectCard, SignInWaiting, useSignIn } from './connect'
 
 const REFRESH_MS = 15_000
 
@@ -42,6 +45,9 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
   const composer = agentId ? composers[0] ?? null : null
 
   const status = useRpc(statusRpc)
+  const listInstances = useRpc(instancesRpc)
+  const [instances, setInstances] = useState<InstancesView | null>(null)
+  const { login, signIn, cancel } = useSignIn(() => void refresh())
   const listErrors = useRpc(errorsRpc)
   const deploy = useRpc(deployRpc)
   const rollback = useRpc(rollbackRpc)
@@ -57,8 +63,9 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
     if (inFlight.current) return
     inFlight.current = true
     try {
-      const v = await status(input)
+      const [v, list] = await Promise.all([status(input), listInstances(input)])
       setView(v)
+      setInstances(list)
       setErrors(v.configured && !v.problem ? (await listErrors(input)).errors : [])
     } catch (e) {
       toast.error((e as Error).message)
@@ -116,10 +123,45 @@ export function TempsPanel(props: PluginWorkspacePanelProps & { openSettings(): 
         <Btn theme={theme} label="Refresh" disabled={!!busy} onPress={() => void refresh()} subtle />
       </View>
 
-      {view.problem ? (
+      {view.instanceName && (instances?.instances.length ?? 0) > 1 ? <Text style={[muted, styles.small]}>{view.instanceName}</Text> : null}
+
+      {login ? <SignInWaiting state={login.state} onCancel={cancel} /> : null}
+
+      {!login && view.setup === 'server' ? (
+        <>
+          <Text style={muted}>See this branch's preview, deploy or roll back, and send build failures and runtime errors to your agent.</Text>
+          <ConnectCard title="Connect Temps" onConnected={() => void refresh()} />
+        </>
+      ) : null}
+
+      {!login && view.setup === 'token' ? (
         <View style={[styles.card, { borderColor: c.border, backgroundColor: c.surface1 }]}>
           <Text style={t()}>{view.problem}</Text>
-          <Btn theme={theme} label="Open Temps settings" onPress={openSettings} />
+          {view.instanceId ? (
+            <Btn
+              theme={theme}
+              label="Sign in with browser"
+              primary
+              onPress={() => {
+                const i = instances?.instances.find((x) => x.id === view.instanceId)
+                if (i) void signIn(i.serverUrl, i.name)
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
+
+      {!login && view.setup === 'project' && instances ? (
+        <>
+          <Text style={t()}>{view.problem}</Text>
+          <BindCard view={instances} workspace={input} onBound={() => void refresh()} />
+        </>
+      ) : null}
+
+      {!login && view.problem && (view.setup === null || view.setup === 'workspace') ? (
+        <View style={[styles.card, { borderColor: c.border, backgroundColor: c.surface1 }]}>
+          <Text style={t()}>{view.problem}</Text>
+          <Btn theme={theme} label="Temps settings" onPress={openSettings} subtle />
         </View>
       ) : null}
 
