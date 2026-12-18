@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { PanelLoginState } from './core'
-import type { TempsErrorItem, TempsInstancesView, TempsProjectPage, TempsStatusView } from './temps-client/view'
+import type { TempsErrorItem, TempsInstancesView, TempsOverview, TempsProjectPage, TempsScope, TempsStatusView, TempsTaskKind } from './temps-client/view'
 
 declare module 'orca' {
   interface PluginRequests {
@@ -16,7 +16,10 @@ declare module 'orca' {
     'temps.deploy': { output: { message: string } }
     'temps.createEnvironment': { output: { message: string } }
     'temps.rollback': { input: { deploymentId: number }; output: { message: string } }
-    'temps.errors': { output: { errors: TempsErrorItem[] } }
+    'temps.errors': { input: { scope?: TempsScope }; output: { errors: TempsErrorItem[] } }
+    'temps.overview': { input: { scope: TempsScope }; output: TempsOverview }
+    /** Pastes a task built from Temps data (fix errors, speed up pages, look into traces, fix the build) into the agent. */
+    'temps.sendTask': { input: { kind: TempsTaskKind; scope: TempsScope }; output: { message: string } }
     'temps.sendError': { input: { groupId: number }; output: { message: string } }
     'temps.sendBuildFailure': { output: { message: string } }
   }

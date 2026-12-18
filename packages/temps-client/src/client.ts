@@ -182,7 +182,7 @@ export class TempsClient {
 
   traceSummaries(
     projectId: number,
-    w: InsightWindow & { status?: "ok" | "error"; minDurationMs?: number; sortBy?: "start_time" | "duration"; limit?: number },
+    w: InsightWindow & { status?: "ok" | "error"; minDurationMs?: number; sortBy?: "start_time" | "duration"; limit?: number; includeTotal?: boolean },
   ): Promise<{ data: TraceSummary[]; total?: number | null }> {
     return this.request("GET", `/otel/trace-summaries?${this.query({
       project_id: projectId,
@@ -194,6 +194,7 @@ export class TempsClient {
       sort_by: w.sortBy,
       sort_order: "desc",
       limit: w.limit ?? 20,
+      include_total: w.includeTotal,
     })}`);
   }
 

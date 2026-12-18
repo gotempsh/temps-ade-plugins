@@ -53,17 +53,18 @@ export function formatErrorForAgent(status: BranchStatus, group: ErrorGroup, eve
 }
 
 /** A task for a new agent: fix several errors, one commit per root cause, and check with Temps tools. */
-export function formatFixTask(status: BranchStatus, details: string[]): string {
+export function formatFixTask(status: BranchStatus, details: string[], opts: { tools?: boolean; where?: string } = {}): string {
+  const where = opts.where ?? `branch \`${status.branch}\`${status.url ? `, ${status.url}` : ""}`;
   return [
     `These ${details.length === 1 ? "error is" : `${details.length} errors are`} happening on ${status.project.name}` +
-      ` (branch \`${status.branch}\`${status.url ? `, ${status.url}` : ""}), as reported by Temps.`,
+      ` (${where}), as reported by Temps.`,
     "",
     "Fix them:",
     "1. Find the root cause of each in this repository. Several may share one cause; say so.",
     "2. Fix the cause, not the symptom. Add or update a test when the code has tests.",
     "3. Commit each fix separately with a message that names the error.",
     "4. If an error comes from outside this code (a browser extension, a third-party script, bots), do not change code for it; explain why instead.",
-    "5. Use the temps_* tools to read more (temps_error_details, temps_traces, temps_status) when you need it.",
+    ...(opts.tools !== false ? ["5. Use the temps_* tools to read more (temps_error_details, temps_traces, temps_status) when you need it."] : []),
     "",
     "Finish with a short list: each error, its cause, and what you changed or why you changed nothing.",
     "",
@@ -103,4 +104,85 @@ export function summarize(status: BranchStatus): string {
   const d = status.latest;
   const commit = d?.commit_hash ? ` @ ${d.commit_hash.slice(0, 7)}` : "";
   return `${LABEL[status.phase]} · ${status.environment.name}${commit}${status.url ? ` · ${status.url}` : ""}`;
+}
+
+// ---- web vitals ---------------------------------------------------------------
+
+/** Google's Core Web Vitals thresholds (good up to the first, poor from the second). */
+const VITAL_LIMITS = { LCP: [2500, 4000], INP: [200, 500], CLS: [0.1, 0.25], FCP: [1800, 3000], TTFB: [800, 1800] } as const;
+export type VitalName = keyof typeof VITAL_LIMITS;
+export const VITAL_NAMES = Object.keys(VITAL_LIMITS) as VitalName[];
+
+export function rateVital(name: VitalName, value: number): "good" | "fair" | "poor" {
+  const [good, poor] = VITAL_LIMITS[name];
+  return value <= good ? "good" : value <= poor ? "fair" : "poor";
+}
+
+export function showVital(name: VitalName, value: number): string {
+  if (name === "CLS") return value.toFixed(2);
+  return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms`;
+}
+
+// ---- tasks for agents -----------------------------------------------------------
+
+export interface SpeedFacts {
+  project: string;
+  where: string;
+  url: string | null;
+  overall: { name: string; display: string; rating: string }[];
+  pages: { path: string; events: number; vitals: { name: string; display: string; rating: string }[] }[];
+}
+
+export function formatSpeedTask(f: SpeedFacts, opts: { tools?: boolean } = {}): string {
+  const line = (v: { name: string; display: string; rating: string }[]) => v.map((x) => `${x.name} ${x.display} (${x.rating})`).join(", ");
+  return [
+    `Real visitors of ${f.project} (${f.where}${f.url ? `, ${f.url}` : ""}) see these Core Web Vitals at p75, measured by Temps over the last day.`,
+    "",
+    `Overall: ${line(f.overall) || "no data"}.`,
+    "",
+    "Make the slowest pages faster:",
+    "1. For each page below, find what makes its worst vital slow in this repository (large images, render-blocking scripts or CSS, slow data fetching, layout shifts from images or fonts without size, heavy client JavaScript).",
+    "2. Fix the biggest causes first. Prefer changes you can explain and measure; do not rewrite unrelated code.",
+    "3. Commit each improvement separately with a message naming the page and the vital.",
+    ...(opts.tools !== false ? ["4. Use temps_performance and temps_traces to check details when you need them."] : []),
+    "",
+    "Finish with a short list: each page, the cause you found, and what you changed.",
+    "",
+    "## Slowest pages",
+    "",
+    ...(f.pages.length ? f.pages.map((p) => `- \`${p.path}\` (${p.events} samples): ${line(p.vitals)}`) : ["No per-page data yet."]),
+  ].join("\n");
+}
+
+export interface TraceFacts {
+  project: string;
+  where: string;
+  failed: { id: string; name: string; service: string; durationMs: number; errors: number; spans: number }[];
+  slowest: { id: string; name: string; service: string; durationMs: number; errors: number; spans: number }[];
+  spans: { traceId: string; lines: string[] }[];
+}
+
+export function formatTracesTask(f: TraceFacts, opts: { tools?: boolean } = {}): string {
+  const row = (t: TraceFacts["failed"][number]) =>
+    `- \`${t.name}\` on ${t.service}: ${Math.round(t.durationMs)} ms, ${t.spans} spans${t.errors ? `, ${t.errors} with errors` : ""} (trace ${t.id})`;
+  return [
+    `Temps recorded these OpenTelemetry traces for ${f.project} (${f.where}) over the last day.`,
+    "",
+    "Investigate them:",
+    "1. For failing traces, find the span that failed and the code behind it; fix the cause.",
+    "2. For slow traces, find where the time goes (slow queries, N+1 calls, sequential requests that could run together, missing caches) and fix the biggest cost.",
+    "3. Commit each fix separately with a message naming the operation.",
+    ...(opts.tools !== false ? ["4. Use temps_trace with a trace id to read every span, and temps_traces to look for more."] : []),
+    "",
+    "Finish with a short list: each operation, the cause, and what you changed.",
+    "",
+    "## Failing traces",
+    "",
+    ...(f.failed.length ? f.failed.map(row) : ["None in the last day."]),
+    "",
+    "## Slowest traces",
+    "",
+    ...(f.slowest.length ? f.slowest.map(row) : ["None in the last day."]),
+    ...f.spans.flatMap((s) => ["", `### Spans of ${s.traceId}`, "", "```", ...s.lines, "```"]),
+  ].join("\n");
 }

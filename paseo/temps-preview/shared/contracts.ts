@@ -92,7 +92,77 @@ const message = z.object({ message: z.string() })
 const text = z.object({ text: z.string() })
 
 export const statusRpc = defineRpc({ name: 'temps.status', input: workspaceInput, output: statusView })
-export const errorsRpc = defineRpc({ name: 'temps.errors', input: workspaceInput, output: z.object({ errors: z.array(errorItem) }) })
+export const scope = z.enum(['project', 'branch'])
+export const errorsRpc = defineRpc({
+  name: 'temps.errors',
+  input: workspaceInput.extend({ scope: scope.optional() }),
+  output: z.object({ errors: z.array(errorItem) }),
+})
+
+const vital = z.object({
+  name: z.enum(['LCP', 'INP', 'CLS', 'FCP', 'TTFB']),
+  value: z.number(),
+  display: z.string(),
+  rating: z.enum(['good', 'fair', 'poor']),
+})
+const traceItem = z.object({
+  id: z.string(),
+  name: z.string(),
+  service: z.string(),
+  durationMs: z.number(),
+  spans: z.number(),
+  errors: z.number(),
+  startedAt: z.number().nullable(),
+  url: z.string(),
+})
+export const overviewView = z.object({
+  scope,
+  hours: z.number(),
+  projectSlug: z.string(),
+  projectName: z.string(),
+  environmentName: z.string().nullable(),
+  links: z.object({ project: z.string(), analytics: z.string(), speed: z.string(), traces: z.string(), errors: z.string(), deployments: z.string() }),
+  visitors: z
+    .object({ visitors: z.number(), pageViews: z.number(), visits: z.number(), bounceRate: z.number().nullable(), trend: z.number().nullable() })
+    .nullable(),
+  topPages: z.array(z.object({ path: z.string(), views: z.number() })),
+  vitals: z.array(vital).nullable(),
+  slowPages: z.array(z.object({ path: z.string(), vitals: z.array(vital), events: z.number() })),
+  errors: z.object({ open: z.number(), events: z.number(), top: z.array(errorItem) }).nullable(),
+  traces: z.object({ total: z.number(), failing: z.number(), slowest: z.array(traceItem), failed: z.array(traceItem) }).nullable(),
+  deployments: z.array(
+    z.object({
+      id: z.number(),
+      phase,
+      label: z.string(),
+      environment: z.string().nullable(),
+      branch: z.string().nullable(),
+      commit: z.string().nullable(),
+      createdAt: z.number().nullable(),
+      current: z.boolean(),
+      url: z.string(),
+    }),
+  ),
+})
+export type OverviewView = z.infer<typeof overviewView>
+
+/** The project over the last day: traffic, page speed, errors, traces and deployments. */
+export const overviewRpc = defineRpc({ name: 'temps.overview', input: workspaceInput.extend({ scope }), output: overviewView })
+
+/**
+ * A quick action: starts a new agent on a task built from Temps data (fix the open errors, speed up
+ * the slowest pages, investigate failing or slow traces, fix the failed build).
+ */
+export const agentTaskRpc = defineRpc({
+  name: 'temps.agent-task',
+  input: workspaceInput.extend({
+    kind: z.enum(['errors', 'speed', 'traces', 'build']),
+    scope,
+    provider: z.string().nullable(),
+    worktree: z.boolean(),
+  }),
+  output: z.object({ message: z.string(), workspaceId: z.string().nullable() }),
+})
 export const deployRpc = defineRpc({ name: 'temps.deploy', input: workspaceInput, output: message })
 /**
  * Starts a new agent to fix the chosen errors. `provider` is "provider" or "provider/model" (the
@@ -102,6 +172,7 @@ export const fixErrorsRpc = defineRpc({
   name: 'temps.fix-errors',
   input: workspaceInput.extend({
     groupIds: z.array(z.number().int()).min(1).max(20),
+    scope: scope.optional(),
     provider: z.string().nullable(),
     worktree: z.boolean(),
   }),

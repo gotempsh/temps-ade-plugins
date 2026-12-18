@@ -1,5 +1,5 @@
 // Stand-in worker answers shared by panel.test.tsx and panel.check.ts.
-import type { TempsProjectItem, TempsProjectPage, TempsInstancesView, TempsStatusView } from './temps-client/view'
+import type { TempsProjectItem, TempsProjectPage, TempsInstancesView, TempsStatusView, TempsOverview } from './temps-client/view'
 
 export const ready: TempsStatusView = {
   configured: true, problem: null, setup: null, instanceId: 'a', instanceName: 'temps.test',
@@ -59,3 +59,32 @@ export function projectPages(all: TempsProjectItem[] = allProjectsOnA, instanceI
   }
 }
 export const projectsOnA: TempsProjectPage = projectPages()({ instanceId: 'a' })
+
+const base = 'https://temps.test/projects/shop'
+export const overviewData: TempsOverview = {
+  scope: 'project',
+  hours: 24,
+  projectSlug: 'shop',
+  projectName: 'Shop',
+  environmentName: 'feat-login',
+  links: { project: base, analytics: `${base}/analytics`, speed: `${base}/speed`, traces: `${base}/traces`, errors: `${base}/errors`, deployments: `${base}/deployments` },
+  visitors: { visitors: 1234, pageViews: 5600, visits: 1500, bounceRate: 41.2, trend: 12.5 },
+  topPages: [{ path: '/', views: 3000 }, { path: '/pricing', views: 900 }],
+  vitals: [
+    { name: 'LCP', value: 3200, display: '3.2 s', rating: 'fair' },
+    { name: 'INP', value: 150, display: '150 ms', rating: 'good' },
+    { name: 'CLS', value: 0.31, display: '0.31', rating: 'poor' },
+  ],
+  slowPages: [{ path: '/blog', events: 25, vitals: [{ name: 'LCP', value: 5200, display: '5.2 s', rating: 'poor' }] }],
+  errors: { open: 2, events: 7, top: [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }] },
+  traces: {
+    total: 250,
+    failing: 3,
+    failed: [{ id: 'bad1', name: 'POST /checkout', service: 'web', durationMs: 830, spans: 12, errors: 1, startedAt: 1_765_000_000_000, url: `${base}/traces/bad1` }],
+    slowest: [{ id: 'slow1', name: 'GET /search', service: 'web', durationMs: 2400, spans: 30, errors: 0, startedAt: 1_765_000_000_000, url: `${base}/traces/slow1` }],
+  },
+  deployments: [
+    { id: 300, phase: 'ready', label: 'Ready', environment: 'Production', branch: 'main', commit: 'abcdef1', createdAt: 1_765_000_000_000, current: true, url: `${base}/deployments/300` },
+  ],
+}
+export const emptyOverview: TempsOverview = { ...overviewData, visitors: null, topPages: [], vitals: null, slowPages: [], errors: { open: 0, events: 0, top: [] }, traces: null, deployments: [] }

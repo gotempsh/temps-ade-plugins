@@ -1,13 +1,17 @@
 # Temps Preview
 
-See the [Temps](https://temps.sh) preview for each workspace's branch without leaving Paseo.
+The linked [Temps](https://temps.sh) project at a glance, like its overview page in Temps, without
+leaving Paseo.
 
-- Deploy status and commit for the branch, refreshed every 15 seconds, with every domain of its
-  environment: custom domains first (active, then pending), then the Temps URLs
-- Deploy the branch, or roll back to the last good deployment
-- Open runtime errors on the preview; tap one to put it, with its stack trace, in the agent's prompt
-- When a build fails, put the failed step and its log in the agent's prompt
-
+- This branch: deploy status and commit, refreshed every 15 seconds, with every domain of its
+  environment (custom first); deploy it, or roll back to the last good deployment
+- Last 24 hours, for the whole project or only this branch: visitors, page speed (Core Web
+  Vitals at p75, rated), open errors, traces and recent deployments
+- Quick actions that start a new agent on a task built from Temps data: **Fix open errors**,
+  **Speed up the slowest pages**, **Investigate failing traces**, and **Fix the build** when a
+  deploy failed. By default the agent works in a new worktree branched off this one
+- Tabs for Traffic (top pages), Speed (vitals per page), Errors and Traces (failing and slowest),
+  each linking to the page in Temps
 - Select errors and **Fix with agent**: starts a new agent (in a new worktree branched off this
   one by default, or in this checkout) with a task listing each error and its stack trace. It
   uses the provider and model of the workspace's most recent agent.

@@ -47,19 +47,27 @@ export function pathFromWorkspaceId(id: string | undefined): string | null {
 const loggedMisses = new Set<string>()
 
 /** The focused workspace's checkout: Orca's list entry when it has one, else the folder in its id. */
-async function findWorkspace(orca: OrcaWorkerApi, current: WorkspaceContext): Promise<{ path: string; branch: string } | null> {
+export async function findWorkspace(orca: OrcaWorkerApi, current: WorkspaceContext): Promise<{ path: string; branch: string } | null> {
   const idPath = pathFromWorkspaceId(current.workspaceId)
   const { workspaces, truncated } = await orca.host.call('workspace.list')
+  const named = workspaces.filter((w) => w.name === current.displayName && (!current.branch || w.branch === current.branch))
+  const active = (list: typeof workspaces) => onlyOne(list.filter((w) => w.status?.state === 'active'))
   const match =
     (current.workspaceId ? workspaces.find((w) => w.id === current.workspaceId) : undefined) ??
     (idPath ? workspaces.find((w) => w.path === idPath) : undefined) ??
-    onlyOne(workspaces.filter((w) => w.name === current.displayName && (!current.branch || w.branch === current.branch)))
+    onlyOne(named) ??
+    // Several workspaces share the name (say "main" in two repositories): the one Orca shows as active.
+    active(named) ??
+    (named.length === 0 ? active(workspaces.filter((w) => !current.branch || w.branch === current.branch)) : undefined)
   if (match) return { path: match.path, branch: match.branch ?? '' }
   if (idPath && existsSync(idPath)) return { path: idPath, branch: '' }
   const id = current.workspaceId ?? current.displayName ?? '?'
   if (!loggedMisses.has(id)) {
     loggedMisses.add(id)
-    orca.log(`No checkout found for workspace ${id}; ${workspaces.length} listed${truncated ? ' (truncated)' : ''}.`)
+    const sample = workspaces.slice(0, 5).map((w) => `${w.id} (${w.name}${w.status ? `, ${w.status.state}` : ''})`).join('; ')
+    orca.log(
+      `No checkout found for workspace ${id} named "${current.displayName}"; ${workspaces.length} listed${truncated ? ' (truncated)' : ''}, ${named.length} with that name. First: ${sample}`,
+    )
   }
   return null
 }
@@ -114,7 +122,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   const changed = (reason: string) => orca.panels.post('temps.changed', { reason })
 
   orca.panels.handle('temps.status', () => guard(orca, () => core.status()))
-  orca.panels.handle('temps.errors', () => guard(orca, async () => ({ errors: await core.errors() })))
+  orca.panels.handle('temps.errors', (input) => guard(orca, async () => ({ errors: await core.errors(input?.scope) })))
+  orca.panels.handle('temps.overview', ({ scope }) => guard(orca, () => core.overview(scope)))
+  orca.panels.handle('temps.sendTask', ({ kind, scope }) => guard(orca, async () => ({ message: await core.sendTask(kind, scope) })))
   orca.panels.handle('temps.instances', () => guard(orca, () => core.instances()))
   orca.panels.handle('temps.addInstance', (input) =>
     guard(orca, async () => {

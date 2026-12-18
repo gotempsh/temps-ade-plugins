@@ -10,7 +10,10 @@ import {
   type TempsErrorItem,
   type TempsInstancesView,
   type TempsProjectPage,
+  type TempsOverview,
+  type TempsScope,
   type TempsStatusView,
+  type TempsTaskKind,
 } from './temps-client/index'
 
 export { UserError, describeApiError } from './temps-client/index'
@@ -158,8 +161,20 @@ export class TempsCore {
     return this.service.rollback((await this.context()).ctx, deploymentId)
   }
 
-  async errors(): Promise<TempsErrorItem[]> {
-    return this.service.errors((await this.context()).ctx)
+  async errors(scope: TempsScope = 'branch'): Promise<TempsErrorItem[]> {
+    return this.service.errors((await this.context()).ctx, scope)
+  }
+
+  async overview(scope: TempsScope): Promise<TempsOverview> {
+    return this.service.overview((await this.context()).ctx, scope)
+  }
+
+  /** A quick action: the task goes into the workspace's agent, which has no Temps tools in Orca. */
+  async sendTask(kind: TempsTaskKind, scope: TempsScope): Promise<string> {
+    const { ctx, workspaceId } = await this.context()
+    const agent = await this.requireAgent(workspaceId)
+    const task = await this.service.task(ctx, kind, { scope, tools: false })
+    return this.deliver(agent, task.prompt)
   }
 
   /** Checked before any Temps call, so "no agent" is reported instead of an unrelated API error. */

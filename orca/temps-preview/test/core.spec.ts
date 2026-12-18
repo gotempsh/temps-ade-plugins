@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { TempsCore, asPaste, pickAgent, type AgentInfo, type CoreHost } from '../src/core'
-import { pathFromWorkspaceId } from '../src/worker'
+import { findWorkspace, pathFromWorkspaceId } from '../src/worker'
 import { ownerRepo, toMillis } from '../src/temps-client/service'
 import { memoryStore, type ProjectBinding, type TempsInstance } from '../src/temps-client/index'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
@@ -413,5 +413,26 @@ describe('toMillis', () => {
     expect(toMillis('2026-12-17T10:00:00Z')).toBe(Date.parse('2026-12-17T10:00:00Z'))
     expect(toMillis('2026-12-17 10:00:00.123+00')).not.toBeNull()
     for (const v of [null, undefined, '', 'never', 0]) expect(toMillis(v)).toBeNull()
+  })
+})
+
+describe('findWorkspace', () => {
+  const ws = (id: string, name: string, path: string, state = 'inactive') => ({ id, kind: 'worktree', name, path, branch: 'main', hostId: 'local', status: { state, unread: false, terminalCount: 1, lastActivityAt: null } })
+  const fake = (workspaces: unknown[]) => {
+    const logs: string[] = []
+    return { orca: { host: { call: async () => ({ workspaces, truncated: false }) }, log: (m: string) => logs.push(m) } as never, logs }
+  }
+
+  test('a shared name is settled by the workspace Orca shows as active', async () => {
+    const { orca } = fake([ws('a', 'main', '/r1'), ws('b', 'main', '/r2', 'active')])
+    expect(await findWorkspace(orca, { workspaceId: 'opaque-1', branch: '', displayName: 'main', terminals: [] })).toEqual({ path: '/r2', branch: 'main' })
+  })
+
+  test('with no match it logs what Orca listed, once', async () => {
+    const { orca, logs } = fake([ws('a', 'main', '/r1'), ws('b', 'main', '/r2')])
+    expect(await findWorkspace(orca, { workspaceId: 'opaque-2', branch: '', displayName: 'main', terminals: [] })).toBeNull()
+    await findWorkspace(orca, { workspaceId: 'opaque-2', branch: '', displayName: 'main', terminals: [] })
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('2 with that name')
   })
 })

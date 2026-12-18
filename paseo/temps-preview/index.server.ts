@@ -16,6 +16,8 @@ import {
   errorMessageRpc,
   errorsRpc,
   fixErrorsRpc,
+  agentTaskRpc,
+  overviewRpc,
   rollbackRpc,
   statusRpc,
   tempsSettings,
@@ -47,6 +49,8 @@ const contribute: PluginServerContribution = (server) => {
   server.handle(errorMessageRpc, (input) => h.errorMessage(input))
   server.handle(buildFailureMessageRpc, (input) => h.buildFailureMessage(input))
   server.handle(fixErrorsRpc, (input, { paseo }) => h.fixErrors(input, paseo as unknown as AgentLauncher))
+  server.handle(agentTaskRpc, (input, { paseo }) => h.agentTask(input, paseo as unknown as AgentLauncher))
+  server.handle(overviewRpc, (input) => h.overview(input))
 
   // Every interactive agent gets the Temps tools, scoped to its own checkout.
   const tools = tempsAgentTools({ service: h.service, gitBranch })

@@ -2,11 +2,11 @@
 // InstanceStore (its Temps instances, their tokens, and per-repository choices) and the
 // workspace's branch and checkout path.
 import { TempsApiError, TempsClient, phaseOf } from './client'
-import { errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, phaseLabel, summarize } from './format'
+import { VITAL_NAMES, errorHeading, formatBuildFailureForAgent, formatErrorDetails, formatErrorForAgent, formatFixTask, formatSpeedTask, formatTracesTask, phaseLabel, rateVital, showVital, summarize, type VitalName } from './format'
 import { slugFromRemote } from './git'
 import { instanceName, repoKey, upsertInstance, type InstanceStore, type ProjectBinding, type TempsInstance } from './instances'
-import type { BranchStatus, Project } from './types'
-import type { TempsDomain, TempsErrorItem, TempsInstancesView, TempsProjectItem, TempsProjectPage, TempsSetupNeed, TempsStatusView } from './view'
+import type { BranchStatus, ErrorGroup, Project, TraceSummary } from './types'
+import type { TempsDeploymentItem, TempsDomain, TempsErrorItem, TempsInstancesView, TempsOverview, TempsProjectItem, TempsProjectPage, TempsScope, TempsSetupNeed, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './view'
 
 export interface ServiceContext {
   branch: string
@@ -463,22 +463,46 @@ export class TempsService {
     return `Rolling back to deployment #${deploymentId} (new deployment #${d.id}).`
   }
 
-  async errors(ctx: ServiceContext | null): Promise<TempsErrorItem[]> {
+  async errors(ctx: ServiceContext | null, scope: TempsScope = 'branch'): Promise<TempsErrorItem[]> {
     const r = await this.resolve(ctx)
     if ('problem' in r) return []
     const s = await this.branchStatus(r)
-    const groups = await this.wrap(r, () => r.client.getBranchErrors(s, 15))
-    return groups.map((g) => ({ id: g.id, title: errorHeading(g), errorType: g.error_type, count: g.total_count, lastSeen: g.last_seen }))
+    const { groups } = await this.wrap(r, () => this.openErrors(r, s, scope, 15))
+    return groups.map(errorItem)
   }
 
-  /** A task for a new agent to fix the given open errors, with their stack traces. */
-  async fixTask(ctx: ServiceContext | null, groupIds: number[]): Promise<{ prompt: string; title: string; project: string }> {
-    if (groupIds.length === 0) throw new UserError('Choose at least one error.')
+  /** Unresolved error groups, newest first, for the whole project or only the branch's environment. */
+  private async openErrors(r: Resolved, s: BranchStatus, scope: TempsScope, limit: number): Promise<{ groups: ErrorGroup[]; total: number }> {
+    if (scope === 'branch' && !s.environment) return { groups: [], total: 0 }
+    const page = await r.client.listErrorGroups(s.project.id, {
+      environmentId: scope === 'branch' ? s.environment!.id : undefined,
+      status: 'unresolved',
+      pageSize: limit,
+    })
+    return { groups: page.data, total: page.pagination?.total_count ?? page.data.length }
+  }
+
+  private where(s: BranchStatus, scope: TempsScope): string {
+    return scope === 'branch' ? `branch \`${s.branch}\`${s.url ? `, ${s.url}` : ''}` : 'all environments'
+  }
+
+  /** A task for a new agent to fix the given open errors (or the newest ten), with their stack traces. */
+  async fixTask(
+    ctx: ServiceContext | null,
+    groupIds: number[] | null,
+    opts: { scope?: TempsScope; tools?: boolean } = {},
+  ): Promise<{ prompt: string; title: string; project: string }> {
+    if (groupIds && groupIds.length === 0) throw new UserError('Choose at least one error.')
+    const scope = opts.scope ?? 'branch'
     const r = await this.require(ctx)
     const s = await this.branchStatus(r)
-    const open = await this.wrap(r, () => r.client.getBranchErrors(s, 100))
-    const groups = groupIds.map((id) => open.find((g) => g.id === id)).filter((g): g is NonNullable<typeof g> => !!g)
-    if (groups.length === 0) throw new UserError('Those errors are no longer open on this branch.')
+    const { groups: open } = await this.wrap(r, () => this.openErrors(r, s, scope, 100))
+    const groups = groupIds
+      ? groupIds.map((id) => open.find((g) => g.id === id)).filter((g): g is ErrorGroup => !!g)
+      : open.slice(0, 10)
+    if (groups.length === 0) {
+      throw new UserError(groupIds ? 'Those errors are no longer open.' : `No open errors on ${scope === 'branch' ? 'this branch' : s.project.name}.`)
+    }
     const details = await Promise.all(
       groups.map(async (g) => {
         const events = await r.client.listErrorEvents(s.project.id, g.id, 1).catch(() => null)
@@ -487,10 +511,158 @@ export class TempsService {
     )
     const first = errorHeading(groups[0]!).slice(0, 60)
     return {
-      prompt: formatFixTask(s, details),
+      prompt: formatFixTask(s, details, { tools: opts.tools, where: this.where(s, scope) }),
       title: groups.length === 1 ? `Fix: ${first}` : `Fix ${groups.length} Temps errors`,
       project: s.project.slug,
     }
+  }
+
+  /** The prompt behind a quick action: fix errors, speed up pages, investigate traces or fix the build. */
+  async task(
+    ctx: ServiceContext | null,
+    kind: TempsTaskKind,
+    opts: { scope?: TempsScope; tools?: boolean } = {},
+  ): Promise<{ prompt: string; title: string; project: string }> {
+    const scope = opts.scope ?? 'branch'
+    if (kind === 'errors') return this.fixTask(ctx, null, opts)
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    if (kind === 'build') {
+      const failed = await this.wrap(r, () => r.client.getFailedBuildLog(s))
+      if (!failed) throw new UserError('The latest deployment on this branch has not failed.')
+      return { prompt: formatBuildFailureForAgent(s, failed.job, failed.log), title: `Fix the ${s.branch} build`, project: s.project.slug }
+    }
+    const envId = this.scopeEnv(s, scope)
+    if (envId === null) throw new UserError(`There is no Temps environment for ${s.branch} yet.`)
+    const w = this.window(1, envId)
+    if (kind === 'speed') {
+      const [overall, pages] = await Promise.all([
+        this.wrap(r, () => r.client.performanceMetrics(s.project.id, w)),
+        r.client.pageMetrics(s.project.id, w).catch(() => null),
+      ])
+      const vitals = p75Vitals(overall)
+      const slow = slowPages(pages?.groups ?? [], 8)
+      if (vitals.length === 0 && slow.length === 0) throw new UserError('Temps has no page speed data for the last day yet.')
+      return {
+        prompt: formatSpeedTask({ project: s.project.name, where: this.where(s, scope), url: null, overall: vitals, pages: slow }, opts),
+        title: `Speed up ${s.project.name}`,
+        project: s.project.slug,
+      }
+    }
+    const [failed, slowest] = await Promise.all([
+      this.wrap(r, () => r.client.traceSummaries(s.project.id, { ...w, status: 'error', limit: 8 })),
+      this.wrap(r, () => r.client.traceSummaries(s.project.id, { ...w, sortBy: 'duration', limit: 8 })),
+    ])
+    if (failed.data.length === 0 && slowest.data.length === 0) throw new UserError('Temps recorded no traces in the last day.')
+    const brief = (t: TraceSummary) => ({ id: t.trace_id, name: t.root_span_name, service: t.service_name, durationMs: t.duration_ms, errors: t.error_count, spans: t.span_count })
+    const spans = await Promise.all(
+      failed.data.slice(0, 3).map(async (t) => ({ traceId: t.trace_id, lines: spanLines(await r.client.trace(s.project.id, t.trace_id).catch(() => null)) })),
+    )
+    return {
+      prompt: formatTracesTask({ project: s.project.name, where: this.where(s, scope), failed: failed.data.map(brief), slowest: slowest.data.map(brief), spans: spans.filter((x) => x.lines.length) }, opts),
+      title: failed.data.length ? `Fix ${failed.data.length} failing traces` : `Speed up slow requests`,
+      project: s.project.slug,
+    }
+  }
+
+  /** The environment id to filter by: undefined for the whole project, null when the branch has none. */
+  private scopeEnv(s: BranchStatus, scope: TempsScope): number | undefined | null {
+    if (scope === 'project') return undefined
+    return s.environment?.id ?? null
+  }
+
+  /** The project over the last day, like its overview page in Temps. Parts Temps cannot give are null. */
+  async overview(ctx: ServiceContext | null, scope: TempsScope = 'project'): Promise<TempsOverview> {
+    const r = await this.require(ctx)
+    const s = await this.branchStatus(r)
+    const base = `${r.client.baseUrl}/projects/${encodeURIComponent(s.project.slug)}`
+    const links = {
+      project: base,
+      analytics: `${base}/analytics`,
+      speed: `${base}/speed`,
+      traces: `${base}/traces`,
+      errors: `${base}/errors`,
+      deployments: `${base}/deployments`,
+    }
+    const envId = this.scopeEnv(s, scope)
+    const out: TempsOverview = {
+      scope,
+      hours: 24,
+      projectSlug: s.project.slug,
+      projectName: s.project.name,
+      environmentName: s.environment?.name ?? null,
+      links,
+      visitors: null,
+      topPages: [],
+      vitals: null,
+      slowPages: [],
+      errors: null,
+      traces: null,
+      deployments: [],
+    }
+    const deployments = (async () => {
+      const [list, envs] = await Promise.all([
+        r.client.listDeployments(s.project.id, { environmentId: envId ?? undefined, perPage: 5 }),
+        r.client.listEnvironments(s.project.id).catch(() => [] as { id: number; name: string }[]),
+      ])
+      out.deployments = list.deployments.map((d) => deploymentItem(d, envs, `${base}/deployments/${d.id}`))
+    })().catch(() => {})
+    const errors = this.openErrors(r, s, scope, 5)
+      .then(({ groups, total }) => {
+        out.errors = { open: total, events: groups.reduce((n, g) => n + (g.total_count ?? 0), 0), top: groups.slice(0, 3).map(errorItem) }
+      })
+      .catch(() => {})
+    if (envId === null) {
+      await Promise.all([deployments, errors])
+      return out
+    }
+    const w = this.window(1, envId)
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0)
+    await Promise.all([
+      deployments,
+      errors,
+      r.client.generalStats(s.project.id, w).then((g) => {
+        out.visitors = {
+          visitors: num(g.total_unique_visitors),
+          pageViews: num(g.total_page_views),
+          visits: num(g.total_visits),
+          bounceRate: typeof g.avg_bounce_rate === 'number' ? g.avg_bounce_rate : null,
+          trend: typeof g.visitors_trend_percentage === 'number' ? g.visitors_trend_percentage : null,
+        }
+      }, () => {}),
+      r.client.pagePaths(s.project.id, w, 5).then((p) => {
+        out.topPages = (p.page_paths ?? []).map((x) => ({ path: String(x.page_path ?? ''), views: num(x.page_view_count) })).filter((x) => x.path)
+      }, () => {}),
+      r.client.performanceMetrics(s.project.id, w).then((m) => {
+        out.vitals = p75Vitals(m)
+      }, () => {}),
+      r.client.pageMetrics(s.project.id, w).then((p) => {
+        out.slowPages = slowPages(p.groups ?? [], 5)
+      }, () => {}),
+      Promise.all([
+        r.client.traceSummaries(s.project.id, { ...w, limit: 1, includeTotal: true }),
+        r.client.traceSummaries(s.project.id, { ...w, status: 'error', limit: 5, includeTotal: true }),
+        r.client.traceSummaries(s.project.id, { ...w, sortBy: 'duration', limit: 5 }),
+      ]).then(([all, failed, slow]) => {
+        const item = (t: TraceSummary): TempsTraceItem => ({
+          id: t.trace_id,
+          name: t.root_span_name,
+          service: t.service_name,
+          durationMs: t.duration_ms,
+          spans: t.span_count,
+          errors: t.error_count,
+          startedAt: toMillis(t.start_time),
+          url: `${base}/traces/${encodeURIComponent(t.trace_id)}`,
+        })
+        out.traces = {
+          total: all.total ?? all.data.length,
+          failing: failed.total ?? failed.data.length,
+          failed: failed.data.map(item),
+          slowest: slow.data.map(item),
+        }
+      }, () => {}),
+    ])
+    return out
   }
 
   // ---- insights for agents ---------------------------------------------------
@@ -608,4 +780,75 @@ export function describeApiError(e: unknown, projectSlug: string, where = 'Temps
     return `${where} returned ${e.status}${e.body ? `: ${e.body.slice(0, 160)}` : ''}`
   }
   return `Could not reach Temps: ${(e as Error)?.message ?? String(e)}`
+}
+
+function errorItem(g: ErrorGroup): TempsErrorItem {
+  return { id: g.id, title: errorHeading(g), errorType: g.error_type, count: g.total_count, lastSeen: g.last_seen }
+}
+
+function deploymentItem(
+  d: { id: number; status: string; environment_id: number; branch?: string | null; commit_hash?: string | null; created_at: number; is_current: boolean },
+  envs: { id: number; name: string }[],
+  url: string,
+): TempsDeploymentItem {
+  const phase = phaseOf(d.status)
+  return {
+    id: d.id,
+    phase,
+    label: phaseLabel(phase),
+    environment: envs.find((e) => e.id === d.environment_id)?.name ?? null,
+    branch: d.branch ?? null,
+    commit: d.commit_hash?.slice(0, 7) ?? null,
+    createdAt: toMillis(d.created_at),
+    current: d.is_current,
+    url,
+  }
+}
+
+function vitalsOf(m: Record<string, unknown>, suffix: string): TempsVital[] {
+  const out: TempsVital[] = []
+  for (const name of VITAL_NAMES) {
+    const raw = m[`${name.toLowerCase()}${suffix}`] ?? (suffix ? m[name.toLowerCase()] : undefined)
+    const value = typeof raw === 'number' ? raw : raw == null ? NaN : Number(raw)
+    if (!Number.isFinite(value)) continue
+    out.push({ name, value, display: showVital(name, value), rating: rateVital(name as VitalName, value) })
+  }
+  return out
+}
+
+/** Overall vitals at p75 (falls back to the average when a server has no percentiles). */
+function p75Vitals(m: Record<string, unknown>): TempsVital[] {
+  return vitalsOf(m, '_p75')
+}
+
+/** Pages by LCP, worst first. */
+function slowPages(groups: Record<string, unknown>[], limit: number): { path: string; vitals: TempsVital[]; events: number }[] {
+  return groups
+    .map((g) => ({ path: String(g.group_key ?? ''), vitals: vitalsOf(g, ''), events: Number(g.events) || 0, lcp: Number(g.lcp) || 0 }))
+    .filter((g) => g.path && g.vitals.length)
+    .sort((a, b) => b.lcp - a.lcp)
+    .slice(0, limit)
+    .map(({ lcp: _lcp, ...g }) => g)
+}
+
+/** A trace's spans as indented lines ("name 120 ms ERROR: message"), capped for a prompt. */
+function spanLines(trace: Record<string, unknown> | null, max = 40): string[] {
+  const spans = Array.isArray(trace?.data) ? (trace!.data as Record<string, unknown>[]) : []
+  const children = new Map<string, Record<string, unknown>[]>()
+  for (const sp of spans) {
+    const parent = String(sp.parent_span_id ?? '')
+    children.set(parent, [...(children.get(parent) ?? []), sp])
+  }
+  const ids = new Set(spans.map((sp) => String(sp.span_id)))
+  const roots = spans.filter((sp) => !sp.parent_span_id || !ids.has(String(sp.parent_span_id)))
+  const out: string[] = []
+  const walk = (sp: Record<string, unknown>, depth: number) => {
+    if (out.length >= max) return
+    const err = sp.status_code === 'ERROR' ? ` ERROR${sp.status_message ? `: ${String(sp.status_message).slice(0, 200)}` : ''}` : ''
+    out.push(`${'  '.repeat(depth)}${String(sp.name)} ${Math.round(Number(sp.duration_ms) || 0)} ms${err}`)
+    for (const c of children.get(String(sp.span_id)) ?? []) walk(c, depth + 1)
+  }
+  roots.forEach((sp) => walk(sp, 0))
+  if (spans.length > out.length) out.push(`… ${spans.length - out.length} more spans`)
+  return out
 }

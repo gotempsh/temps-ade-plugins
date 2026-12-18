@@ -3,14 +3,15 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { createHandlers, type AgentLauncher } from '../server/handlers'
 import { tempsAgentTools } from '../server/agent-tools'
-import { errorItem, fixErrorsRpc, instancesView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
+import { agentTaskRpc, errorItem, fixErrorsRpc, instancesView, overviewView, loginState, statusView, tempsSettings, type TempsSettingsValues } from '../shared/contracts'
 import { deployment, fakeFetch, previewEnv, project } from '../../../packages/temps-client/test/fixtures'
 
 const root = join(import.meta.dir, '..')
 
-function handlers(settings: Partial<TempsSettingsValues> | null, routes: Parameters<typeof fakeFetch>[0] = {}) {
+function handlers(settings: Partial<TempsSettingsValues> | null, routes: Parameters<typeof fakeFetch>[0] = {}, branchOnDisk: string | null = null) {
   const api = fakeFetch(routes)
   const h = createHandlers({
+    gitBranch: async () => branchOnDisk,
     readSettings: async () => (settings ? { values: { instances: [], bindings: {}, ...settings }, revision: 'r1' } : null),
     gitRemote: async () => 'https://github.com/acme/shop.git',
     fetch: api.fetch,
@@ -40,6 +41,12 @@ describe('server handlers', () => {
     expect((await handlers(null).h.status(ws)).setup).toBe('server')
     expect(await handlers({ instances: [{ ...instance, token: '' }] }).h.status(ws)).toMatchObject({ setup: 'token', problem: 'Sign in to temps.test again.' })
     expect((await handlers(ok).h.status({ branch: null, directory: null })).setup).toBe('workspace')
+    expect((await handlers(ok).h.status({ branch: null, directory: '/repo' })).setup).toBe('workspace')
+  })
+
+  test('when Paseo does not know the branch, git in the checkout is asked', async () => {
+    const out = await handlers(ok, routes, 'feat/login').h.status({ branch: null, directory: '/repo' })
+    expect(out).toMatchObject({ configured: true, branch: 'feat/login', projectSlug: 'shop' })
   })
 
   test('a pasted token is checked, and the record to save comes back with it', async () => {
@@ -323,5 +330,113 @@ describe('project timestamps', () => {
     const out = await h.instances(ws)
     expect(instancesView.parse(out)).toEqual(out)
     expect(out.matches[0]!.project.lastDeployedAt).toBe(Date.parse('2026-12-17T10:00:00Z'))
+  })
+})
+
+const insightRoutes = {
+  ...errorRoutes,
+  'GET /projects/7/deployments': () => ({
+    deployments: [deployment({ id: 300, status: 'completed', is_current: true, created_at: 1_765_000_000_000 }), deployment({ id: 299, status: 'failed' })],
+    total: 2, page: 1, per_page: 5,
+  }),
+  'GET /analytics/general-stats': () => ({ total_unique_visitors: 1234, total_page_views: 5600, total_visits: 1500, avg_bounce_rate: 41.2, visitors_trend_percentage: 12.5 }),
+  'GET /analytics/page-paths': () => ({ page_paths: [{ page_path: '/', page_view_count: 3000 }, { page_path: '/pricing', page_view_count: 900 }], total_count: 2 }),
+  'GET /performance/metrics': () => ({ lcp_p75: 3200, inp_p75: 150, cls_p75: 0.31, fcp_p75: 1200, ttfb_p75: 400 }),
+  'GET /performance/page-metrics': () => ({
+    groups: [
+      { group_key: '/pricing', events: 40, lcp: 2100, cls: 0.02 },
+      { group_key: '/blog', events: 25, lcp: 5200, inp: 600 },
+    ],
+    total_events: 65, grouped_by: 'path',
+  }),
+  'GET /otel/trace-summaries': (url: URL) => {
+    const failing = url.searchParams.get('status') === 'error'
+    const t = { trace_id: failing ? 'bad1' : 'slow1', root_span_name: failing ? 'POST /checkout' : 'GET /search', service_name: 'web', duration_ms: failing ? 830 : 2400, error_count: failing ? 1 : 0, span_count: 12, start_time: '2026-12-17T10:00:00Z', kind: 'SERVER', status_code: failing ? 'ERROR' : 'OK' }
+    return { data: [t], total: failing ? 3 : 250 }
+  },
+  'GET /otel/traces/7/bad1': () => ({
+    count: 2,
+    data: [
+      { span_id: 'a', parent_span_id: null, name: 'POST /checkout', duration_ms: 830, status_code: 'ERROR', status_message: 'card declined' },
+      { span_id: 'b', parent_span_id: 'a', name: 'db.query orders', duration_ms: 700, status_code: 'OK' },
+    ],
+  }),
+}
+
+describe('overview', () => {
+  test('the project at a glance satisfies its schema, with vitals rated and worst pages first', async () => {
+    const { h, api } = handlers(ok, insightRoutes)
+    const o = await h.overview({ ...ws, scope: 'project' })
+    expect(overviewView.parse(o)).toEqual(o)
+    expect(o.visitors).toEqual({ visitors: 1234, pageViews: 5600, visits: 1500, bounceRate: 41.2, trend: 12.5 })
+    expect(o.vitals!.map((v) => [v.name, v.display, v.rating])).toEqual([
+      ['LCP', '3.2 s', 'fair'], ['INP', '150 ms', 'good'], ['CLS', '0.31', 'poor'], ['FCP', '1.2 s', 'good'], ['TTFB', '400 ms', 'good'],
+    ])
+    expect(o.slowPages.map((p) => p.path)).toEqual(['/blog', '/pricing'])
+    expect(o.errors).toMatchObject({ open: 1, events: 3 })
+    expect(o.traces).toMatchObject({ total: 250, failing: 3 })
+    expect(o.traces!.failed[0]!.url).toBe('https://temps.test/projects/shop/traces/bad1')
+    expect(o.deployments[0]).toMatchObject({ id: 300, phase: 'ready', current: true, environment: 'feat-login' })
+    expect(o.links.speed).toBe('https://temps.test/projects/shop/speed')
+    // Project scope does not filter by environment.
+    const stats = new URL(api.calls.find((c) => c.url.includes('general-stats'))!.url)
+    expect(stats.searchParams.get('environment_id')).toBeNull()
+  })
+
+  test('branch scope filters every query by the branch environment', async () => {
+    const { h, api } = handlers(ok, insightRoutes)
+    await h.overview({ ...ws, scope: 'branch' })
+    for (const part of ['general-stats', 'performance/metrics', 'trace-summaries', 'error-groups']) {
+      const call = api.calls.find((c) => c.url.includes(part))!
+      expect(new URL(call.url).searchParams.get('environment_id')).toBe('2')
+    }
+  })
+
+  test('a section Temps cannot give is null, not an error', async () => {
+    const { h } = handlers(ok, { ...insightRoutes, 'GET /performance/metrics': () => new Response('no', { status: 500 }), 'GET /analytics/general-stats': () => new Response('no', { status: 404 }) })
+    const o = await h.overview({ ...ws, scope: 'project' })
+    expect(o.vitals).toBeNull()
+    expect(o.visitors).toBeNull()
+    expect(o.traces).not.toBeNull()
+  })
+})
+
+describe('quick actions', () => {
+  test('speed task lists the vitals and the slowest pages', async () => {
+    const { h } = handlers(ok, insightRoutes)
+    const { paseo, calls } = launcher()
+    const out = await h.agentTask({ ...ws, kind: 'speed', scope: 'project', provider: 'claude', worktree: true }, paseo)
+    expect(agentTaskRpc.output.parse(out)).toEqual(out)
+    const prompt = calls[0]!.options.agent.prompt as string
+    expect(prompt).toContain('LCP 3.2 s (fair)')
+    expect(prompt.indexOf('/blog')).toBeLessThan(prompt.indexOf('/pricing'))
+    expect(calls[0]!.options.agent.labels).toMatchObject({ 'temps.task': 'speed' })
+    expect(out.message).toContain('speed up the slowest pages')
+  })
+
+  test('traces task includes the spans of failing traces', async () => {
+    const { h } = handlers(ok, insightRoutes)
+    const { paseo, calls } = launcher()
+    await h.agentTask({ ...ws, kind: 'traces', scope: 'project', provider: 'claude', worktree: false }, paseo)
+    const prompt = calls[0]!.options.prompt as string
+    expect(prompt).toContain('POST /checkout')
+    expect(prompt).toContain('POST /checkout 830 ms ERROR: card declined')
+    expect(prompt).toContain('  db.query orders 700 ms')
+    expect(calls[0]!.options.cwd).toBe('/repo')
+  })
+
+  test('errors task takes the newest open errors in the chosen scope', async () => {
+    const { h, api } = handlers(ok, insightRoutes)
+    const { paseo, calls } = launcher()
+    await h.agentTask({ ...ws, kind: 'errors', scope: 'project', provider: 'claude', worktree: true }, paseo)
+    expect(calls[0]!.options.agent.prompt).toContain('all environments')
+    const call = api.calls.find((c) => c.url.includes('error-groups?'))!
+    expect(new URL(call.url).searchParams.get('environment_id')).toBeNull()
+  })
+
+  test('nothing to do is a readable error', async () => {
+    const { h } = handlers(ok, { ...insightRoutes, 'GET /performance/metrics': () => ({}), 'GET /performance/page-metrics': () => ({ groups: [], total_events: 0 }) })
+    const err = await h.agentTask({ ...ws, kind: 'speed', scope: 'project', provider: 'claude', worktree: true }, launcher().paseo).then(() => null, (e: Error) => e)
+    expect(err?.message).toBe('Temps has no page speed data for the last day yet.')
   })
 })

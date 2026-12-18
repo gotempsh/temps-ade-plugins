@@ -1,10 +1,15 @@
 # Temps Preview for Orca
 
-A right-sidebar panel that follows the focused workspace's branch:
+A right-sidebar panel with the linked Temps project at a glance, like its overview page in Temps:
 
-- Temps preview status and commit, and every domain of the environment (custom domains first); **Deploy** and **Roll back** (to the last good deployment)
-- Open runtime errors on that preview; click one to paste it, with its stack trace, into the agent
-- When the build failed, **Send build failure to agent** pastes the failed step and its log tail
+- This branch: deploy status, commit, domains (custom first), **Deploy** and **Roll back**
+- Last 24 hours, for the whole project or only this branch: visitors, page speed (Core Web
+  Vitals at p75, rated), open errors, traces, and recent deployments
+- Quick actions that hand work to the workspace's agent: **Fix open errors**, **Speed up the
+  slowest pages**, **Investigate failing traces**, and **Fix the build** when a deploy failed.
+  Each pastes a task built from Temps data (stack traces, slow pages, failing spans)
+- Tabs for Traffic (top pages), Speed (vitals per page), Errors (send one to the agent) and
+  Traces (failing and slowest), each linking to the page in Temps
 
 Text is pasted into the agent's terminal as a bracketed paste without pressing Enter, so you
 review it first. The worker prefers an agent that is idle over one mid-turn.

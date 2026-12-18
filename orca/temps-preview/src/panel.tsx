@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   Callout,
+  Card,
   Code,
   Collapsible,
   EmptyState,
@@ -14,6 +15,7 @@ import {
   Image,
   Input,
   Link,
+  Progress,
   List,
   ListItem,
   on,
@@ -33,13 +35,19 @@ import {
 } from 'orca'
 import type { PanelLoginState } from './core'
 import './protocol'
-import type { TempsErrorItem, TempsInstancesView, TempsPhase, TempsProjectItem, TempsProjectPage, TempsStatusView } from './temps-client/view'
+import type { TempsErrorItem, TempsInstancesView, TempsOverview, TempsPhase, TempsProjectItem, TempsProjectPage, TempsScope, TempsStatusView, TempsTaskKind, TempsTraceItem, TempsVital } from './temps-client/view'
 
 const REFRESH_MS = 15_000
+const OVERVIEW_MS = 60_000
 const LOGIN_POLL_MS = 2_000
 
 const status = atom<TempsStatusView | null>(null)
 const errors = atom<TempsErrorItem[]>([])
+type Tab = 'overview' | 'traffic' | 'speed' | 'errors' | 'traces'
+const tab = atom<Tab>('overview')
+const scope = atom<TempsScope>('project')
+const overview = atom<TempsOverview | null>(null)
+const overviewError = atom<string | null>(null)
 const instances = atom<TempsInstancesView | null>(null)
 /** Name of the action in flight, so its button shows progress and others wait. */
 const busy = atom<string | null>(null)
@@ -120,12 +128,38 @@ async function refresh(): Promise<void> {
       set(bindInstanceDraft, list.activeInstanceId ?? list.instances[0]?.id ?? '')
     }
     if (list.instances.length > 0 && (s.setup === 'project' || read(managing))) ensureProjects(read(bindInstanceDraft))
-    set(errors, s.configured && !s.problem ? (await plugin.request('temps.errors')).errors : [])
+    const ready = s.configured && !s.problem
+    set(errors, ready ? (await plugin.request('temps.errors', { scope: read(scope) })).errors : [])
+    if (!ready) set(overview, null)
+    else if (!read(overview) || read(overview)!.scope !== read(scope)) void loadOverview()
   } catch (e) {
     set(notice, { tone: 'danger', text: message(e) })
   } finally {
     refreshing = false
   }
+}
+
+/** Only the latest request may fill the overview, so switching scope never shows an older answer. */
+let overviewRequest = 0
+async function loadOverview(): Promise<void> {
+  const id = ++overviewRequest
+  try {
+    const o = await plugin.request('temps.overview', { scope: read(scope) })
+    if (id === overviewRequest) {
+      set(overview, o)
+      set(overviewError, null)
+    }
+  } catch (e) {
+    if (id === overviewRequest) set(overviewError, message(e))
+  }
+}
+
+function setScope(next: TempsScope): void {
+  if (next === read(scope)) return
+  set(scope, next)
+  set(overview, null)
+  void loadOverview()
+  void plugin.request('temps.errors', { scope: next }).then((r) => set(errors, r.errors), () => {})
 }
 
 async function act(name: string, run: () => Promise<{ message: string } | unknown>): Promise<boolean> {
@@ -211,10 +245,14 @@ export function setup(ctx: PanelContext): void {
   const timer = setInterval(() => {
     if (read(ctx.visible) && !read(busy) && !read(login)) void refresh()
   }, REFRESH_MS)
+  const overviewTimer = setInterval(() => {
+    if (read(ctx.visible) && read(overview)) void loadOverview()
+  }, OVERVIEW_MS)
   const loginTimer = setInterval(() => void pollLogin().then((done) => (done ? refresh() : undefined)), LOGIN_POLL_MS)
   ctx.signal.addEventListener('abort', () => {
     clearInterval(timer)
     clearInterval(loginTimer)
+    clearInterval(overviewTimer)
   })
   void refresh()
 }
@@ -377,7 +415,7 @@ function ProjectRow({ p, instanceId, v, where }: { p: TempsProjectItem; instance
   return (
     <ListItem current={current} disabled={working !== null && !checking} onPress={current ? undefined : () => bindProject(instanceId, p.slug)}>
       <Row gap="sm" align="center">
-        <Image src={presetLogo(p.preset)} alt={p.preset ? `${p.preset} logo` : ''} size="sm" rounded />
+        <Image src={presetLogo(p.preset)} alt={p.preset ? `${p.preset} logo` : ''} size="xs" rounded />
         <Stack gap="none">
           <Text weight="semibold" truncate>
             {p.name}
@@ -578,97 +616,434 @@ function NoEnvironment({ s }: { s: TempsStatusView }) {
   )
 }
 
-function Status({ s }: { s: TempsStatusView }) {
-  const working = read(busy)
-  const canSend = s.agentCount > 0
+function Domains({ s }: { s: TempsStatusView }) {
+  if (s.domains.length === 0) return s.url ? <Link href={s.url}>{s.url.replace(/^https?:\/\//, '')}</Link> : null
+  const row = (d: TempsStatusView['domains'][number]) => (
+    <Row key={d.url} gap="xs" align="center">
+      <Link href={d.url}>{d.url.replace(/^https?:\/\//, '')}</Link>
+      <Text muted size="xs" truncate>
+        {[d.custom ? 'custom' : null, d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
+          .filter(Boolean)
+          .join(' · ')}
+      </Text>
+    </Row>
+  )
   return (
-    <Stack gap="sm">
-      <Row justify="between" align="center">
-        <Text weight="semibold" truncate>
-          {s.branch}
-        </Text>
-        <Badge tone={TONE[s.phase]}>{s.label}</Badge>
-      </Row>
-      {s.environmentName ? (
-        <Text muted size="xs">
-          {s.projectSlug} · {s.environmentName}
-          {s.commit ? ` · ${s.commit}` : ''}
-          {s.commitMessage ? ` — ${s.commitMessage}` : ''}
-        </Text>
-      ) : null}
-      {s.domains.length > 0 ? (
-        <Stack gap="xs">
-          {s.domains.map((d) => (
-            <Row key={d.url} gap="xs" align="center">
-              <Link href={d.url}>{d.url.replace(/^https?:\/\//, '')}</Link>
-              <Text muted size="xs" truncate>
-                {[d.custom ? 'custom' : null, d.status && d.status !== 'active' ? d.status : null, d.redirectTo ? `→ ${d.redirectTo}` : null]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
-            </Row>
-          ))}
-        </Stack>
-      ) : s.url ? (
-        <Link href={s.url}>{s.url}</Link>
-      ) : null}
-      {s.phase === 'building' ? <Spinner label="Deploying…" /> : null}
-      {s.hasEnvironment ? (
-        <Row gap="xs" wrap>
-          <Button icon="rocket" disabled={working !== null} onPress={() => act('deploy', () => plugin.request('temps.deploy'))}>
-            {working === 'deploy' ? 'Deploying…' : 'Deploy'}
-          </Button>
-          {s.previousDeploymentId !== null ? (
-            <Button
-              variant="outline"
-              disabled={working !== null}
-              tooltip={`Roll back to deployment #${s.previousDeploymentId}`}
-              onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
-            >
-              Roll back
-            </Button>
-          ) : null}
-          {s.dashboardUrl ? <Link href={s.dashboardUrl}>Open in Temps</Link> : null}
-        </Row>
-      ) : (
-        <NoEnvironment s={s} />
-      )}
-      {s.phase === 'failed' ? (
-        <Button
-          tone="danger"
-          variant="outline"
-          icon="agent"
-          disabled={!canSend || working !== null}
-          tooltip={canSend ? 'Paste the failed step and its log into the agent' : 'Start an agent in this workspace first'}
-          onPress={() => act('build', () => plugin.request('temps.sendBuildFailure'))}
-        >
-          Send build failure to agent
-        </Button>
+    <Stack gap="xs">
+      {s.domains.slice(0, 2).map(row)}
+      {s.domains.length > 2 ? (
+        <Collapsible title={`${s.domains.length - 2} more domains`}>
+          <Stack gap="xs">{s.domains.slice(2).map(row)}</Stack>
+        </Collapsible>
       ) : null}
     </Stack>
   )
 }
 
-function Errors({ s }: { s: TempsStatusView }) {
+/** This branch: phase, domains and deploy actions. */
+function Status({ s }: { s: TempsStatusView }) {
+  const working = read(busy)
+  const o = read(overview)
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Text weight="semibold" truncate>
+            {s.branch}
+          </Text>
+          <Badge tone={TONE[s.phase]}>{s.label}</Badge>
+        </Row>
+        {s.environmentName ? (
+          <Text muted size="xs">
+            {s.environmentName}
+            {s.commit ? ` · ${s.commit}` : ''}
+            {s.commitMessage ? ` — ${s.commitMessage}` : ''}
+          </Text>
+        ) : null}
+        <Domains s={s} />
+        {s.phase === 'building' ? <Spinner label="Deploying…" /> : null}
+        {s.hasEnvironment ? (
+          <Row gap="xs" wrap align="center">
+            <Button icon="rocket" size="sm" disabled={working !== null} onPress={() => act('deploy', () => plugin.request('temps.deploy'))}>
+              {working === 'deploy' ? 'Deploying…' : 'Deploy'}
+            </Button>
+            {s.previousDeploymentId !== null ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={working !== null}
+                tooltip={`Roll back to deployment #${s.previousDeploymentId}`}
+                onPress={() => act('rollback', () => plugin.request('temps.rollback', { deploymentId: s.previousDeploymentId! }))}
+              >
+                Roll back
+              </Button>
+            ) : null}
+            {o ? <Link href={o.links.project}>Open in Temps</Link> : null}
+          </Row>
+        ) : (
+          <NoEnvironment s={s} />
+        )}
+      </Stack>
+    </Card>
+  )
+}
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'traffic', label: 'Traffic' },
+  { id: 'speed', label: 'Speed' },
+  { id: 'errors', label: 'Errors' },
+  { id: 'traces', label: 'Traces' },
+]
+
+const RATING: Record<TempsVital['rating'], Tone> = { good: 'success', fair: 'warning', poor: 'danger' }
+
+export function fmt(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 10_000) return `${Math.round(n / 1000)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+function ms(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`
+}
+
+/** Switches tabs; plain buttons so it works on every Orca this plugin supports. */
+function TabBar() {
+  const current = read(tab)
+  return (
+    <Row gap="xs" wrap>
+      {TABS.map((t) => (
+        <Button key={t.id} size="sm" variant={t.id === current ? 'solid' : 'ghost'} onPress={() => set(tab, t.id)}>
+          {t.label}
+        </Button>
+      ))}
+    </Row>
+  )
+}
+
+function ScopeBar({ s }: { s: TempsStatusView }) {
+  const current = read(scope)
+  return (
+    <Row justify="between" align="center">
+      <Text muted size="xs">{`Last 24 hours · ${current === 'branch' ? 'this branch' : 'all environments'}`}</Text>
+      <Row gap="none">
+        <Button size="xs" variant={current === 'project' ? 'outline' : 'ghost'} onPress={() => setScope('project')}>
+          Project
+        </Button>
+        <Button size="xs" variant={current === 'branch' ? 'outline' : 'ghost'} disabled={!s.hasEnvironment} onPress={() => setScope('branch')}>
+          Branch
+        </Button>
+      </Row>
+    </Row>
+  )
+}
+
+function Stat({ title, value, detail, tone, onPress }: { title: string; value: string; detail?: string; tone?: Tone; onPress?: () => void }) {
+  const body = (
+    <Stack gap="none">
+      <Text muted size="xs">
+        {title}
+      </Text>
+      <Text weight="semibold" tone={tone}>
+        {value}
+      </Text>
+      {detail ? (
+        <Text muted size="xs" truncate>
+          {detail}
+        </Text>
+      ) : null}
+    </Stack>
+  )
+  return onPress ? <ListItem onPress={onPress}>{body}</ListItem> : <ListItem>{body}</ListItem>
+}
+
+function Vitals({ vitals }: { vitals: TempsVital[] }) {
+  return (
+    <Row gap="xs" wrap>
+      {vitals.map((v) => (
+        <Badge key={v.name} tone={RATING[v.rating]}>{`${v.name} ${v.display}`}</Badge>
+      ))}
+    </Row>
+  )
+}
+
+/** A quick action: the task goes into the workspace's agent as a paste, for the person to review. */
+function Handoff({ kind, title, detail, enabled }: { kind: TempsTaskKind; title: string; detail: string; enabled: boolean }) {
+  const s = read(status)
+  const working = read(busy)
+  const canSend = (s?.agentCount ?? 0) > 0
+  return (
+    <ListItem
+      icon="agent"
+      title={working === `task-${kind}` ? 'Preparing…' : title}
+      description={canSend ? detail : `${detail} · start an agent in this workspace first`}
+      disabled={!enabled || !canSend || working !== null}
+      onPress={() => act(`task-${kind}`, () => plugin.request('temps.sendTask', { kind, scope: kind === 'build' ? 'branch' : read(scope) }))}
+    />
+  )
+}
+
+function OverviewTab({ o }: { o: TempsOverview }) {
+  const lcp = o.vitals?.find((v) => v.name === 'LCP') ?? null
+  const inp = o.vitals?.find((v) => v.name === 'INP') ?? null
+  const failed = o.traces?.failed[0]
+  const slow = o.traces?.slowest[0]
+  return (
+    <Stack gap="sm">
+      <List label="At a glance">
+        <Stat
+          title="Visitors"
+          value={o.visitors ? fmt(o.visitors.visitors) : '—'}
+          detail={o.visitors ? `${fmt(o.visitors.pageViews)} page views${trend(o.visitors.trend)}` : 'No analytics yet'}
+          onPress={() => set(tab, 'traffic')}
+        />
+        <Stat
+          title="Page speed (LCP p75)"
+          value={lcp?.display ?? '—'}
+          tone={lcp ? RATING[lcp.rating] : undefined}
+          detail={lcp ? (inp ? `INP ${inp.display}` : '') : 'No speed data yet'}
+          onPress={() => set(tab, 'speed')}
+        />
+        <Stat
+          title="Open errors"
+          value={o.errors ? fmt(o.errors.open) : '—'}
+          tone={o.errors?.open ? 'danger' : undefined}
+          detail={o.errors ? (o.errors.open ? o.errors.top[0]?.title ?? '' : 'All clear') : 'Not available'}
+          onPress={() => set(tab, 'errors')}
+        />
+        <Stat
+          title="Traces"
+          value={o.traces ? fmt(o.traces.total) : '—'}
+          detail={o.traces ? (o.traces.failing ? `${fmt(o.traces.failing)} failing` : 'None failing') : 'No traces yet'}
+          onPress={() => set(tab, 'traces')}
+        />
+      </List>
+
+      <Heading level={3}>Hand off to the agent</Heading>
+      <List label="Quick actions">
+        <Handoff
+          kind="errors"
+          title={o.errors?.open ? `Fix ${o.errors.open > 10 ? 'the 10 newest errors' : o.errors.open === 1 ? 'the open error' : `${o.errors.open} open errors`}` : 'Fix open errors'}
+          detail={o.errors?.open ? 'Stack traces and a plan, one commit per cause' : 'No open errors'}
+          enabled={!!o.errors?.open}
+        />
+        <Handoff
+          kind="speed"
+          title="Speed up the slowest pages"
+          detail={o.slowPages[0] ? `${o.slowPages[0].path} is the slowest` : 'No page speed data'}
+          enabled={!!o.vitals?.length || o.slowPages.length > 0}
+        />
+        <Handoff
+          kind="traces"
+          title={o.traces?.failing ? `Investigate ${o.traces.failing} failing traces` : 'Investigate slow requests'}
+          detail={failed ? `${failed.name} · ${ms(failed.durationMs)}` : slow ? `Slowest: ${slow.name} · ${ms(slow.durationMs)}` : 'No traces'}
+          enabled={!!o.traces?.total}
+        />
+      </List>
+
+      {o.deployments.length ? (
+        <>
+          <Row justify="between" align="center">
+            <Heading level={3}>Recent deployments</Heading>
+            <Link href={o.links.deployments}>All</Link>
+          </Row>
+          <Stack gap="xs">
+            {o.deployments.slice(0, 4).map((d) => (
+              <Row key={d.id} gap="xs" align="center">
+                <Badge tone={TONE[d.phase]}>{d.label}</Badge>
+                <Link href={d.url}>{d.environment ?? `#${d.id}`}</Link>
+                <Text muted size="xs" truncate>
+                  {[d.branch, d.commit, d.createdAt ? ago(d.createdAt) : null, d.current ? 'live' : null].filter(Boolean).join(' · ')}
+                </Text>
+              </Row>
+            ))}
+          </Stack>
+        </>
+      ) : null}
+    </Stack>
+  )
+}
+
+function trend(pct: number | null): string {
+  if (pct == null || !Number.isFinite(pct)) return ''
+  return ` · ${pct >= 0 ? '+' : ''}${Math.round(pct)}%`
+}
+
+function TrafficTab({ o }: { o: TempsOverview }) {
+  const v = o.visitors
+  return (
+    <Stack gap="sm">
+      <List label="Traffic">
+        <Stat title="Visitors" value={v ? fmt(v.visitors) : '—'} detail={v ? `${trend(v.trend).replace(/^ · /, '') || 'no change data'} vs previous day` : 'No analytics yet'} />
+        <Stat title="Page views" value={v ? fmt(v.pageViews) : '—'} detail={v ? `${fmt(v.visits)} visits` : undefined} />
+        <Stat title="Bounce rate" value={v?.bounceRate != null ? `${Math.round(v.bounceRate)}%` : '—'} />
+      </List>
+      <Heading level={3}>Top pages</Heading>
+      {o.topPages.length ? (
+        <Stack gap="xs">
+          {o.topPages.map((p) => (
+            <Stack key={p.path} gap="none">
+              <Row justify="between" align="center">
+                <Text size="sm" truncate>
+                  {p.path}
+                </Text>
+                <Text muted size="xs">
+                  {fmt(p.views)}
+                </Text>
+              </Row>
+              <Progress label={`${p.path} views`} labelHidden value={Math.round((p.views / Math.max(o.topPages[0]!.views, 1)) * 100)} />
+            </Stack>
+          ))}
+        </Stack>
+      ) : (
+        <Text muted size="sm">No page views recorded. Add Temps analytics to the site to see traffic here.</Text>
+      )}
+      <Link href={o.links.analytics}>Open analytics in Temps</Link>
+    </Stack>
+  )
+}
+
+function SpeedTab({ o }: { o: TempsOverview }) {
+  return (
+    <Stack gap="sm">
+      <Heading level={3}>Core Web Vitals (p75)</Heading>
+      {o.vitals?.length ? <Vitals vitals={o.vitals} /> : <Text muted size="sm">No speed data yet.</Text>}
+      <Heading level={3}>Slowest pages</Heading>
+      {o.slowPages.length ? (
+        <Stack gap="sm">
+          {o.slowPages.map((p) => (
+            <Stack key={p.path} gap="xs">
+              <Text size="sm" truncate>{`${p.path} · ${fmt(p.events)} samples`}</Text>
+              <Vitals vitals={p.vitals} />
+            </Stack>
+          ))}
+        </Stack>
+      ) : (
+        <Text muted size="sm">No per-page data yet.</Text>
+      )}
+      <List label="Quick actions">
+        <Handoff kind="speed" title="Speed them up with the agent" detail="Vitals and the slowest pages, with a plan" enabled={!!o.vitals?.length || o.slowPages.length > 0} />
+      </List>
+      <Link href={o.links.speed}>Open in Temps</Link>
+    </Stack>
+  )
+}
+
+function ErrorsTab({ s, o }: { s: TempsStatusView; o: TempsOverview | null }) {
   const list = read(errors)
   const canSend = s.agentCount > 0 && read(busy) === null
-  if (!s.environmentName) return null
-  if (list.length === 0) {
-    return <Text muted size="sm">No open errors on this preview.</Text>
-  }
   return (
-    <List label="Open errors">
-      {list.map((e) => (
-        <ListItem
-          key={e.id}
-          icon="bug"
-          title={e.title}
-          description={`${e.count}× · last ${new Date(e.lastSeen).toLocaleString()}${canSend ? ' · click to send to agent' : ''}`}
-          disabled={!canSend}
-          onPress={() => act(`error-${e.id}`, () => plugin.request('temps.sendError', { groupId: e.id }))}
-        />
+    <Stack gap="sm">
+      {list.length === 0 ? (
+        <Text muted size="sm">{`No open errors on ${read(scope) === 'branch' ? 'this branch' : 'any environment'}.`}</Text>
+      ) : (
+        <>
+          <List label="Quick actions">
+            <Handoff kind="errors" title={list.length === 1 ? 'Fix it with the agent' : `Fix ${Math.min(list.length, 10)} with the agent`} detail="Stack traces and a plan, one commit per cause" enabled />
+          </List>
+          <List label="Open errors">
+            {list.map((e) => (
+              <ListItem
+                key={e.id}
+                icon="bug"
+                title={e.title}
+                description={`${e.count}× · ${ago(Date.parse(e.lastSeen))}${canSend ? ' · click to send to the agent' : ''}`}
+                disabled={!canSend}
+                onPress={() => act(`error-${e.id}`, () => plugin.request('temps.sendError', { groupId: e.id }))}
+              />
+            ))}
+          </List>
+        </>
+      )}
+      {o ? <Link href={o.links.errors}>Open errors in Temps</Link> : null}
+    </Stack>
+  )
+}
+
+function TraceRows({ traces }: { traces: TempsTraceItem[] }) {
+  return (
+    <Stack gap="xs">
+      {traces.map((t) => (
+        <Stack key={t.id} gap="none">
+          <Link href={t.url}>{t.name}</Link>
+          <Text muted size="xs" truncate>
+            {[t.service, ms(t.durationMs), `${t.spans} spans`, t.errors ? `${t.errors} errors` : null, t.startedAt ? ago(t.startedAt) : null].filter(Boolean).join(' · ')}
+          </Text>
+        </Stack>
       ))}
-    </List>
+    </Stack>
+  )
+}
+
+function TracesTab({ o }: { o: TempsOverview }) {
+  const t = o.traces
+  return (
+    <Stack gap="sm">
+      <List label="Traces">
+        <Stat title="Traces" value={t ? fmt(t.total) : '—'} detail="last 24 hours" />
+        <Stat
+          title="Failing"
+          value={t ? fmt(t.failing) : '—'}
+          tone={t?.failing ? 'danger' : undefined}
+          detail={t && t.total ? `${((t.failing / Math.max(t.total, 1)) * 100).toFixed(1)}% of traces` : undefined}
+        />
+      </List>
+      <Heading level={3}>Failing</Heading>
+      {t?.failed.length ? <TraceRows traces={t.failed} /> : <Text muted size="sm">No failing traces.</Text>}
+      <Heading level={3}>Slowest</Heading>
+      {t?.slowest.length ? <TraceRows traces={t.slowest} /> : <Text muted size="sm">No traces recorded. Send OpenTelemetry data to Temps to see them here.</Text>}
+      <List label="Quick actions">
+        <Handoff kind="traces" title="Investigate with the agent" detail="Failing and slow traces, with the failing spans" enabled={!!t?.total} />
+      </List>
+      <Link href={o.links.traces}>Open traces in Temps</Link>
+    </Stack>
+  )
+}
+
+function Project({ s }: { s: TempsStatusView }) {
+  const o = read(overview)
+  const err = read(overviewError)
+  const current = read(tab)
+  const working = read(busy)
+  return (
+    <Stack gap="md">
+      <Status s={s} />
+      {s.phase === 'failed' ? (
+        <Callout tone="danger" title="The latest deployment failed">
+          <List label="Build">
+            <Handoff kind="build" title="Fix the build with the agent" detail="The failed step and its log" enabled={working === null} />
+          </List>
+        </Callout>
+      ) : null}
+      <TabBar />
+      <ScopeBar s={s} />
+      {current === 'errors' ? (
+        <ErrorsTab s={s} o={o} />
+      ) : !o ? (
+        err ? (
+          <Callout tone="warning" title="Could not load the overview">
+            {err}
+          </Callout>
+        ) : (
+          <Skeleton shape="block" lines={4} label="Loading the overview" />
+        )
+      ) : current === 'traffic' ? (
+        <TrafficTab o={o} />
+      ) : current === 'speed' ? (
+        <SpeedTab o={o} />
+      ) : current === 'traces' ? (
+        <TracesTab o={o} />
+      ) : (
+        <OverviewTab o={o} />
+      )}
+      {!s.agentCount ? (
+        <Text muted size="xs">
+          Start an agent in this workspace to hand it work from here.
+        </Text>
+      ) : null}
+    </Stack>
   )
 }
 
@@ -707,19 +1082,7 @@ function Body({ s, v }: { s: TempsStatusView; v: TempsInstancesView }) {
   if (s.problem) {
     return <Callout tone="danger" title="Temps could not answer">{s.problem}</Callout>
   }
-  return (
-    <>
-      <Status s={s} />
-      <Separator />
-      <Heading level={3}>Errors</Heading>
-      <Errors s={s} />
-      {!s.agentCount ? (
-        <Text muted size="xs">
-          Start an agent in this workspace to send it build failures and errors.
-        </Text>
-      ) : null}
-    </>
-  )
+  return <Project s={s} />
 }
 
 export default function Panel() {
@@ -732,7 +1095,7 @@ export default function Panel() {
     <Stack gap="md">
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
-          <Heading>Temps</Heading>
+          <Heading>{s.configured && !s.problem && s.projectSlug && !read(managing) ? read(overview)?.projectName ?? s.projectSlug : 'Temps'}</Heading>
           {s.instanceName && v.instances.length > 1 ? <Badge>{s.instanceName}</Badge> : null}
         </Row>
         <Row gap="none">

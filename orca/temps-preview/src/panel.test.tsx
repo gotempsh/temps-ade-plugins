@@ -2,7 +2,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import type { TempsInstancesView, TempsStatusView } from './temps-client/view'
-import { allProjectsOnA, noEnvironment, noInstances, notConnected, oneInstance, projectPages, ready, twoInstances } from './test-fixtures'
+import { allProjectsOnA, emptyOverview, noEnvironment, overviewData, noInstances, notConnected, oneInstance, projectPages, ready, twoInstances } from './test-fixtures'
 const errors = [{ id: 5, title: 'TypeError: boom', errorType: 'TypeError', count: 3, lastSeen: '2026-12-17T10:00:00Z' }]
 
 function clean(view: { errors: readonly unknown[]; warnings: readonly string[]; refusals: readonly unknown[] }) {
@@ -19,6 +19,7 @@ test('ready preview: status, URL, actions and errors', async () => {
         'temps.status': ready,
         'temps.instances': oneInstance,
         'temps.errors': { errors },
+        'temps.overview': overviewData,
         'temps.deploy': () => (calls.push('deploy'), { message: 'Pipeline triggered' }),
         'temps.rollback': ({ deploymentId }) => (calls.push(`rollback ${deploymentId}`), { message: 'Rolling back' }),
         'temps.sendError': ({ groupId }) => (calls.push(`send ${groupId}`), { message: 'Sent to Claude.' }),
@@ -26,17 +27,69 @@ test('ready preview: status, URL, actions and errors', async () => {
     }),
   })
   assert.ok(view.find({ text: 'Ready' }), 'phase badge')
-  assert.ok(view.find({ text: 'feat-login.shop.test' }), 'preview link')
-  assert.ok(view.find({ text: /shop · feat-login · abcdef1/ }))
+  assert.ok(view.find({ type: 'Link', text: 'shop.acme.com' }), 'preview link')
+  assert.ok(view.find({ text: /feat-login · abcdef1/ }))
   const hrefs = view.findAll({ type: 'Link' }).map((l) => String(l.props.href))
-  assert.deepEqual(hrefs.slice(0, 3), ['https://shop.acme.com', 'https://www.shop.acme.com', 'https://feat-login.shop.test'], 'custom domains first')
-  assert.ok(view.find({ text: /custom · pending/ }), 'pending custom domain is marked')
+  assert.deepEqual(hrefs.slice(0, 2), ['https://shop.acme.com', 'https://www.shop.acme.com'], 'custom domains first')
+  assert.equal(view.find({ type: 'Collapsible' })?.props.title, '1 more domains', 'the rest are folded away')
 
   await view.press({ role: 'button', text: 'Deploy' })
   assert.ok(view.find({ text: 'Pipeline triggered' }), 'shows the result')
   await view.press({ role: 'button', text: 'Roll back' })
+  await view.press({ role: 'button', text: 'Errors' })
   await view.press({ text: /TypeError: boom/ })
   assert.deepEqual(calls, ['deploy', 'rollback 299', 'send 5'])
+  clean(view)
+  await view.unmount()
+})
+
+test('overview: the project at a glance, with quick actions that hand work to the agent', async () => {
+  const sent: string[] = []
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'temps.status': ready,
+        'temps.instances': oneInstance,
+        'temps.errors': { errors },
+        'temps.overview': ({ scope }) => ({ ...overviewData, scope }),
+        'temps.sendTask': ({ kind, scope }) => (sent.push(`${kind}/${scope}`), { message: 'Sent to Claude.' }),
+      },
+    }),
+  })
+  assert.ok(view.find({ type: 'Heading', text: 'Shop' }), 'the project name heads the panel')
+  assert.ok(view.find({ text: '1.2k' }), 'visitors')
+  assert.ok(view.find({ text: '3.2 s' }), 'LCP')
+  assert.ok(view.find({ text: '250' }), 'traces')
+  assert.ok(!view.find({ text: 'TypeError: boom', type: 'ListItem' }), 'no error list on the overview')
+
+  await view.press({ label: 'Fix 2 open errors' })
+  await view.press({ label: 'Speed up the slowest pages' })
+  await view.press({ label: 'Investigate 3 failing traces' })
+  assert.deepEqual(sent, ['errors/project', 'speed/project', 'traces/project'])
+  assert.ok(view.find({ text: 'Sent to Claude.' }))
+
+  await view.press({ role: 'button', text: 'Branch' })
+  await view.press({ label: 'Fix 2 open errors' })
+  assert.equal(sent.at(-1), 'errors/branch')
+
+  await view.press({ role: 'button', text: 'Speed' })
+  assert.ok(view.find({ text: '/blog · 25 samples' }))
+  assert.ok(view.find({ text: 'LCP 5.2 s' }))
+  await view.press({ role: 'button', text: 'Traces' })
+  assert.ok(view.find({ type: 'Link', text: 'POST /checkout' }))
+  await view.press({ role: 'button', text: 'Traffic' })
+  assert.ok(view.find({ text: '/pricing' }))
+  clean(view)
+  await view.unmount()
+})
+
+test('overview with nothing measured yet: quick actions are disabled and say why', async () => {
+  const view = await mount(panel, {
+    host: mockHost({ requests: { 'temps.status': ready, 'temps.instances': oneInstance, 'temps.errors': { errors: [] }, 'temps.overview': emptyOverview } }),
+  })
+  assert.equal(view.find({ label: 'Fix open errors' })?.disabled, true)
+  assert.equal(view.find({ label: 'Speed up the slowest pages' })?.disabled, true)
+  assert.ok(view.find({ text: 'No analytics yet' }))
   clean(view)
   await view.unmount()
 })
@@ -50,6 +103,7 @@ test('nothing connected: browser sign-in shows the code, opens the page, and fin
         'temps.status': () => (approved ? ready : notConnected),
         'temps.instances': () => (approved ? oneInstance : noInstances),
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.login.start': (input) => (
           started.push(input),
           { loginId: 'L1', state: { status: 'pending', userCode: 'ABCD-1234', verificationUrl: 'https://temps.test/cli-login/ABCD-1234', expiresAt: 0 } }
@@ -83,6 +137,7 @@ test('a pasted token adds the instance', async () => {
         'temps.status': () => (added ? ready : notConnected),
         'temps.instances': () => (added ? oneInstance : noInstances),
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.addInstance': (input) => ((added = input), { message: 'Connected to temps.test.' }),
       },
     }),
@@ -105,6 +160,7 @@ test('several instances and no match: the person picks the instance, then a proj
         'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose the Temps instance and project for this repository.' }),
         'temps.instances': (): TempsInstancesView => ({ ...twoInstances, activeInstanceId: bound ? 'b' : null }),
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.projects': (input) =>
           input.instanceId === 'b' ? projectPages([allProjectsOnA[0]!], 'b')(input) : projectPages()(input),
         'temps.bind': (input) => ((bound = input), { message: 'This repository now uses Shop on Staging.' }),
@@ -133,6 +189,7 @@ test('project cards: logos, last deploy, pages and search', async () => {
         'temps.status': () => (bound ? ready : { ...notConnected, setup: 'project', problem: 'Choose it.' }),
         'temps.instances': (): TempsInstancesView => ({ ...oneInstance, repo: 'workspace:ws1', checkout: null, remote: null, detectedSlug: null }),
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.projects': (input) => (asked.push(input), pages(input)),
         'temps.bind': (input) => ((bound = input), { message: 'ok' }),
       },
@@ -168,6 +225,7 @@ test('projects that deploy the repository are offered first; the full list is fo
           ],
         }),
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.projects': projectPages(),
         'temps.bind': (input) => ((bound = input), { message: 'ok' }),
       },
@@ -189,6 +247,7 @@ test('projects cannot be listed: the slug can still be typed', async () => {
         'temps.status': { ...notConnected, setup: 'project', problem: 'Choose it.' },
         'temps.instances': { ...oneInstance, detectedSlug: null },
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.projects': () => {
           throw new Error('temps.test rejected the API token. Sign in again.')
         },
@@ -212,6 +271,7 @@ test('no environment for the branch: no Deploy; explains previews and offers to 
         'temps.status': () => (created ? ready : noEnvironment),
         'temps.instances': oneInstance,
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.createEnvironment': () => (created++, { message: 'Created the feat-login environment for feat/login and started its first deploy.' }),
       },
     }),
@@ -237,9 +297,10 @@ test('relative times read naturally', () => {
 test('failed build offers to send it to the agent; with no agent the button is disabled', async () => {
   const failed = { ...ready, phase: 'failed' as const, label: 'Failed', url: null }
   const view = await mount(panel, {
-    host: mockHost({ requests: { 'temps.status': { ...failed, agentCount: 0 }, 'temps.instances': oneInstance, 'temps.errors': { errors: [] } } }),
+    host: mockHost({ requests: { 'temps.status': { ...failed, agentCount: 0 }, 'temps.instances': oneInstance, 'temps.errors': { errors: [] }, 'temps.overview': overviewData } }),
   })
-  assert.equal(view.find({ role: 'button', text: 'Send build failure to agent' })?.disabled, true)
+  assert.equal(view.find({ type: 'Callout' })?.props.title, 'The latest deployment failed')
+  assert.equal(view.find({ label: 'Fix the build with the agent' })?.disabled, true)
   assert.ok(view.find({ text: /Start an agent in this workspace/ }))
   clean(view)
   await view.unmount()
@@ -252,6 +313,7 @@ test('a worker error is shown, not thrown', async () => {
         'temps.status': ready,
         'temps.instances': oneInstance,
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
         'temps.deploy': () => {
           throw Object.assign(new Error('Temps returned 500: boom'), { code: 'action_failed' })
         },
@@ -272,6 +334,7 @@ test('the worker telling panels something changed refreshes the status', async (
         'temps.status': () => ({ ...ready, phase, label: phase === 'ready' ? 'Ready' : 'Building' }),
         'temps.instances': oneInstance,
         'temps.errors': { errors: [] },
+        'temps.overview': overviewData,
       },
     }),
   })

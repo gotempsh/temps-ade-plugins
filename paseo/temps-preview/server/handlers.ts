@@ -12,12 +12,15 @@ import {
   type ProjectBinding,
   type ServiceContext,
   type TempsInstance,
+  type TempsScope,
+  type TempsTaskKind,
 } from './temps-client/index'
 
 export interface HandlerDeps {
   /** Current settings and their revision, or null while they are invalid. */
   readSettings(): Promise<{ values: TempsSettingsValues; revision: string } | null>
   gitRemote?(path: string): Promise<string | null>
+  gitBranch?(path: string): Promise<string | null>
   fetch?: typeof fetch
   now?: () => number
 }
@@ -96,8 +99,54 @@ function slugify(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'errors'
 }
 
-function toContext(input: WorkspaceInput): ServiceContext | null {
-  return input.branch ? { branch: input.branch, path: input.directory } : null
+/**
+ * The checkout and branch. Paseo leaves `branch` empty for some workspaces (for example one opened on a
+ * folder before its git state was read), so ask git in the directory before giving up.
+ */
+async function toContext(input: WorkspaceInput, branchOf: (path: string) => Promise<string | null>): Promise<ServiceContext | null> {
+  const branch = input.branch || (input.directory ? await branchOf(input.directory) : null)
+  return branch ? { branch, path: input.directory } : null
+}
+
+const TASK_GOAL: Record<TempsTaskKind, string> = {
+  errors: 'fix the open errors',
+  speed: 'speed up the slowest pages',
+  traces: 'look into failing and slow traces',
+  build: 'fix the build',
+}
+
+/** Starts the agent in a new worktree branched off the checkout, or in the checkout itself. */
+async function launch(
+  paseo: AgentLauncher,
+  baseBranch: string,
+  i: { directory: string | null; provider: string | null; worktree: boolean },
+  task: { prompt: string; title: string; project: string },
+  labels: Record<string, string>,
+  goal: string,
+): Promise<{ message: string; workspaceId: string | null }> {
+  let provider = i.provider
+  if (!provider) {
+    const { providers } = await paseo.providers.listAvailable()
+    provider = providers.find((p) => p.available)?.provider ?? null
+  }
+  if (!provider) throw new UserError('No agent provider is available in Paseo. Set one up, then try again.')
+  const agent = {
+    config: { provider },
+    prompt: task.prompt,
+    title: task.title,
+    labels: { 'temps.project': task.project, ...labels },
+    metadata: { 'temps.fix': { project: task.project, branch: baseBranch, ...labels } },
+  }
+  if (i.worktree) {
+    const branchName = `temps-fix/${slugify(task.title.replace(/^Fix:?\s*/, ''))}-${Date.now().toString(36).slice(-4)}`
+    const ws = await paseo.workspaces.create({
+      source: { kind: 'worktree', cwd: i.directory, action: 'branch-off', baseBranch, branchName },
+      agent,
+    })
+    return { message: `Started an agent on ${branchName} to ${goal}.`, workspaceId: ws.id }
+  }
+  await paseo.agents.create({ ...agent, cwd: i.directory })
+  return { message: `Started an agent here to ${goal}.`, workspaceId: null }
 }
 
 /** Paseo shows a thrown error's message; keep it readable and never include the token. */
@@ -117,42 +166,37 @@ function forClient(state: LoginState): LoginStateView {
 
 export function createHandlers(deps: HandlerDeps) {
   const store = settingsStore(deps.readSettings)
+  const ctxOf = (i: WorkspaceInput) => toContext(i, (p) => (deps.gitBranch ?? gitBranch)(p))
   const service = new TempsService({ store, gitRemote: deps.gitRemote ?? gitRemote, fetch: deps.fetch, now: deps.now })
   const logins = new LoginSessions(store, { clientName: `Paseo on ${hostname() || 'this computer'}`, fetch: deps.fetch, now: deps.now })
 
   return {
     service,
     /** Starts an agent (in a new worktree, or in this checkout) with a task to fix the chosen errors. */
-    fixErrors: (i: WorkspaceInput & { groupIds: number[]; provider: string | null; worktree: boolean }, paseo: AgentLauncher) =>
+    fixErrors: (
+      i: WorkspaceInput & { groupIds: number[]; scope?: TempsScope; provider: string | null; worktree: boolean },
+      paseo: AgentLauncher,
+    ) =>
       readable(async () => {
-        const ctx = toContext(i)
+        const ctx = await ctxOf(i)
         if (!ctx || !i.directory) throw new UserError('Open a workspace on a git branch first.')
-        const task = await service.fixTask(ctx, i.groupIds)
-        let provider = i.provider
-        if (!provider) {
-          const { providers } = await paseo.providers.listAvailable()
-          provider = providers.find((p) => p.available)?.provider ?? null
-        }
-        if (!provider) throw new UserError('No agent provider is available in Paseo. Set one up, then try again.')
-        const agent = {
-          config: { provider },
-          prompt: task.prompt,
-          title: task.title,
-          labels: { 'temps.project': task.project, 'temps.errors': i.groupIds.join(',') },
-          metadata: { 'temps.fix': { project: task.project, errors: i.groupIds, branch: ctx.branch } },
-        }
-        if (i.worktree) {
-          const branchName = `temps-fix/${slugify(task.title.replace(/^Fix:?\s*/, ''))}-${Date.now().toString(36).slice(-4)}`
-          const ws = await paseo.workspaces.create({
-            source: { kind: 'worktree', cwd: i.directory, action: 'branch-off', baseBranch: ctx.branch, branchName },
-            agent,
-          })
-          return { message: `Started an agent on ${branchName} to fix ${i.groupIds.length === 1 ? 'the error' : `${i.groupIds.length} errors`}.`, workspaceId: ws.id }
-        }
-        await paseo.agents.create({ ...agent, cwd: i.directory })
-        return { message: `Started an agent here to fix ${i.groupIds.length === 1 ? 'the error' : `${i.groupIds.length} errors`}.`, workspaceId: null }
+        const task = await service.fixTask(ctx, i.groupIds, { scope: i.scope })
+        const n = i.groupIds.length
+        return launch(paseo, ctx.branch, i, task, { 'temps.errors': i.groupIds.join(',') }, n === 1 ? 'fix the error' : `fix ${n} errors`)
       }),
-    instances: (i: WorkspaceInput) => readable(() => service.instances(toContext(i))),
+    /** A quick action from the overview: a new agent with a task built from Temps data. */
+    agentTask: (
+      i: WorkspaceInput & { kind: TempsTaskKind; scope: TempsScope; provider: string | null; worktree: boolean },
+      paseo: AgentLauncher,
+    ) =>
+      readable(async () => {
+        const ctx = await ctxOf(i)
+        if (!ctx || !i.directory) throw new UserError('Open a workspace on a git branch first.')
+        const task = await service.task(ctx, i.kind, { scope: i.scope })
+        return launch(paseo, ctx.branch, i, task, { 'temps.task': i.kind }, TASK_GOAL[i.kind])
+      }),
+    overview: (i: WorkspaceInput & { scope: TempsScope }) => readable(async () => service.overview(await ctxOf(i), i.scope)),
+    instances: (i: WorkspaceInput) => readable(async () => service.instances((await ctxOf(i)))),
     checkInstance: (i: { serverUrl: string; token: string; name: string | null }) =>
       readable(async () => {
         const instance = await service.addInstance(i)
@@ -160,14 +204,14 @@ export function createHandlers(deps: HandlerDeps) {
       }),
     bind: (i: WorkspaceInput & { instanceId: string; projectSlug: string | null }) =>
       readable(async () => {
-        const ctx = toContext(i)
+        const ctx = (await ctxOf(i))
         const message = await service.bindRepository(ctx, { instanceId: i.instanceId, projectSlug: i.projectSlug })
         const { repo, binding } = await service.instances(ctx)
         if (!repo || !binding) throw new UserError('Open a workspace first.')
         return { message, repo, binding }
       }),
     projects: (i: { instanceId: string; page?: number; perPage?: number; search?: string }) =>
-      readable(() => service.projects(i.instanceId, i)),
+      readable(async () => service.projects(i.instanceId, i)),
     revokeInstance: (i: { id: string }) =>
       readable(async () => {
         await service.removeInstance(i.id)
@@ -192,14 +236,14 @@ export function createHandlers(deps: HandlerDeps) {
         return { ok: true as const }
       }),
 
-    status: (i: WorkspaceInput) => readable(() => service.status(toContext(i))),
-    errors: (i: WorkspaceInput) => readable(async () => ({ errors: await service.errors(toContext(i)) })),
-    deploy: (i: WorkspaceInput) => readable(async () => ({ message: await service.deploy(toContext(i)) })),
-    createEnvironment: (i: WorkspaceInput) => readable(async () => ({ message: await service.createBranchEnvironment(toContext(i)) })),
+    status: (i: WorkspaceInput) => readable(async () => service.status((await ctxOf(i)))),
+    errors: (i: WorkspaceInput & { scope?: TempsScope }) => readable(async () => ({ errors: await service.errors(await ctxOf(i), i.scope) })),
+    deploy: (i: WorkspaceInput) => readable(async () => ({ message: await service.deploy((await ctxOf(i))) })),
+    createEnvironment: (i: WorkspaceInput) => readable(async () => ({ message: await service.createBranchEnvironment((await ctxOf(i))) })),
     rollback: (i: WorkspaceInput & { deploymentId: number }) =>
-      readable(async () => ({ message: await service.rollback(toContext(i), i.deploymentId) })),
+      readable(async () => ({ message: await service.rollback((await ctxOf(i)), i.deploymentId) })),
     errorMessage: (i: WorkspaceInput & { groupId: number }) =>
-      readable(async () => ({ text: await service.errorMessage(toContext(i), i.groupId) })),
-    buildFailureMessage: (i: WorkspaceInput) => readable(async () => ({ text: await service.buildFailureMessage(toContext(i)) })),
+      readable(async () => ({ text: await service.errorMessage((await ctxOf(i)), i.groupId) })),
+    buildFailureMessage: (i: WorkspaceInput) => readable(async () => ({ text: await service.buildFailureMessage((await ctxOf(i))) })),
   }
 }

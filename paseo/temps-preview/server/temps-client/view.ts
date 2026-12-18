@@ -104,3 +104,60 @@ export interface TempsInstancesView {
   activeInstanceId: string | null
   activeProjectSlug: string | null
 }
+
+/** Whole project, or only the environment of the workspace's branch. */
+export type TempsScope = 'project' | 'branch'
+
+/** A Core Web Vital at p75, rated with Google's thresholds. */
+export interface TempsVital {
+  name: 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB'
+  value: number
+  /** "2.1 s", "180 ms", "0.04". */
+  display: string
+  rating: 'good' | 'fair' | 'poor'
+}
+
+export interface TempsDeploymentItem {
+  id: number
+  phase: TempsPhase
+  label: string
+  environment: string | null
+  branch: string | null
+  commit: string | null
+  createdAt: number | null
+  current: boolean
+  url: string
+}
+
+/** A trace as a list shows it. */
+export interface TempsTraceItem {
+  id: string
+  name: string
+  service: string
+  durationMs: number
+  spans: number
+  errors: number
+  startedAt: number | null
+  url: string
+}
+
+/** The project at a glance over the last day, like the overview page in Temps. Each part is null when Temps could not give it. */
+export interface TempsOverview {
+  scope: TempsScope
+  hours: number
+  projectSlug: string
+  projectName: string
+  environmentName: string | null
+  links: { project: string; analytics: string; speed: string; traces: string; errors: string; deployments: string }
+  visitors: { visitors: number; pageViews: number; visits: number; bounceRate: number | null; trend: number | null } | null
+  topPages: { path: string; views: number }[]
+  vitals: TempsVital[] | null
+  /** The slowest pages by LCP, worst first. */
+  slowPages: { path: string; vitals: TempsVital[]; events: number }[]
+  errors: { open: number; events: number; top: TempsErrorItem[] } | null
+  traces: { total: number; failing: number; slowest: TempsTraceItem[]; failed: TempsTraceItem[] } | null
+  deployments: TempsDeploymentItem[]
+}
+
+/** What a quick action hands an agent. */
+export type TempsTaskKind = 'errors' | 'speed' | 'traces' | 'build'
