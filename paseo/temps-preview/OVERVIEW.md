@@ -1,4 +1,4 @@
-# Temps Preview
+# Temps.sh
 
 Brings your [Temps](https://temps.sh) project into Paseo. A workspace panel shows the project that
 deploys the workspace's repository, like its overview page in Temps: the branch's deploy status,

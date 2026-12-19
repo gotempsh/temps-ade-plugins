@@ -1,6 +1,6 @@
 {
   "id": "temps-preview",
-  "name": "Temps Preview",
+  "name": "Temps.sh",
   "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",
   "icon": "assets/icon.png",
   "requirements": {

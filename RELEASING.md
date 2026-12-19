@@ -30,7 +30,7 @@ New tags are picked up by themselves. Users update with
 
 **Paseo registry** ([paseo.sh/plugins](https://paseo.sh/plugins)): this repository must be
 public. Submit once with the form at [getpaseo/plugins](https://github.com/getpaseo/plugins),
-titled "Temps Preview", with source
+titled "Temps.sh", with source
 `https://github.com/gotempsh/temps-ade-plugins/tree/paseo-temps-preview-vX/paseo/temps-preview`.
 Git listings are not bumped automatically: for each release, open a new submission with the new
 tag. The registry reads `paseo-plugin.json` (name, description, icon) and `OVERVIEW.md` at the

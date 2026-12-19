@@ -69,7 +69,7 @@ Published from \`orca/temps-preview\` in
 development and the full test suite live.
 EOF
 git -C "$TMP/orca" add -A
-git -C "$TMP/orca" commit -q -m "Temps Preview for Orca $ORCA_V (from gotempsh/temps-ade-plugins@$HEAD_SHORT)"
+git -C "$TMP/orca" commit -q -m "Temps.sh for Orca $ORCA_V (from gotempsh/temps-ade-plugins@$HEAD_SHORT)"
 git -C "$TMP/orca" tag -a "v$ORCA_V" -m "v$ORCA_V"
 run git -C "$TMP/orca" push -q origin HEAD:main "v$ORCA_V"
 if ((DRY)); then echo "Dry run: would release Orca $ORCA_V and Paseo $PASEO_V from $HEAD_SHORT."; else echo "Released Orca $ORCA_V and Paseo $PASEO_V from $HEAD_SHORT."; fi

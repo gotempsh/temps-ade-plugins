@@ -1,4 +1,4 @@
-# Temps Preview for Orca
+# Temps.sh for Orca
 
 A right-sidebar panel with the [Temps](https://temps.sh) project that deploys your repository, at
 a glance, like its overview page in Temps, and quick actions that start agents on what it finds.

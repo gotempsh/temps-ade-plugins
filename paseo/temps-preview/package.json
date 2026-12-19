@@ -1,6 +1,6 @@
 {
   "name": "@temps-ade/paseo-temps-preview",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "type": "module",
   "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",

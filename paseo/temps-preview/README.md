@@ -1,4 +1,4 @@
-# Temps Preview for Paseo
+# Temps.sh for Paseo
 
 A workspace panel with the [Temps](https://temps.sh) project that deploys the workspace's
 repository, at a glance, like its overview page in Temps, and quick actions that start Paseo

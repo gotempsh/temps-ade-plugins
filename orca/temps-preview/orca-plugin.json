@@ -2,8 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "temps-preview",
-  "name": "Temps Preview",
-  "version": "0.9.1",
+  "name": "Temps.sh",
+  "version": "0.9.2",
   "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",
   "icon": "assets/icon.png",
   "author": {

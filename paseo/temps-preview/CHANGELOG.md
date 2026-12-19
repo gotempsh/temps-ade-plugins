@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Renamed to Temps.sh. The plugin id is unchanged, so existing installs update in place.
+
 ## 0.9.0
 
 First public release.
