@@ -7,9 +7,19 @@ Plugins that bring [Temps](https://temps.sh) into the workspaces where coding ag
 | [`orca/temps-preview`](orca/temps-preview) | [Orca](https://orca.dev) | Right-sidebar panel |
 | [`paseo/temps-preview`](paseo/temps-preview) | [Paseo](https://paseo.sh) | Workspace panel + settings screen + command |
 
-Both show the Temps preview for the branch you're on (status, URL, commit), let you deploy or
-roll back, list open runtime errors on that preview, and hand a build failure or an error (with
-its stack trace) to the agent in that workspace for it to fix.
+Both show the Temps project that deploys the repository you're in, like its overview page in
+Temps: the branch's deploy status with deploy and roll back, traffic (laid out like the Temps
+analytics page), page speed, errors, traces and deployments. Quick actions start a new agent,
+in a new worktree by default, on a task built from that data: fix the open errors with their
+stack traces, speed up the slowest pages, investigate failing traces, fix a failed build.
+Auto-fix (opt-in per repository) starts an agent by itself when new production errors appear.
+
+## Install
+
+| Host | Command |
+| --- | --- |
+| Orca | `orca plugin install gotempsh/orca-temps-preview` |
+| Paseo | `paseo plugin install git:gotempsh/temps-ade-plugins --path paseo/temps-preview` |
 
 ## Layout
 
@@ -58,10 +68,10 @@ image deployments and one failing one, and four Sentry events. Run it on a throw
 the checks roll back and trigger deploys. Re-run the seed before re-running the checks, since a
 rollback replaces the failed latest deployment.
 
-## Publishing
+## Releasing
 
-- **Orca**: community plugins are listed from public repos tagged with the `orca-plugin` topic and
-  a `vX.Y.Z` tag. A plugin in a subfolder needs a catalog entry with `source.path`
-  (`orca plugin release-entry` prints it).
-- **Paseo**: `paseo plugin add git:<owner>/<repo>:paseo/temps-preview`, or submit the folder to the
-  registry at https://github.com/getpaseo/plugins.
+See [RELEASING.md](RELEASING.md). Each plugin has a `CHANGELOG.md`.
+
+## License
+
+MIT

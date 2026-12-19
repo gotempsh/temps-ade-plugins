@@ -1,6 +1,9 @@
 {
   "id": "temps-preview",
   "name": "Temps Preview",
-  "description": "See the Temps preview for a workspace's branch, deploy or roll back, and send build failures and runtime errors to your agent.",
-  "requirements": { "paseo": ">=0.21.6" }
+  "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",
+  "icon": "assets/icon.png",
+  "requirements": {
+    "paseo": ">=0.21.6"
+  }
 }

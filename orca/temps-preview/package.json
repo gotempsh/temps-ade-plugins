@@ -1,7 +1,8 @@
 {
   "name": "@temps-ade/orca-temps-preview",
-  "version": "0.1.0",
+  "version": "0.9.1",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "validate": "orca plugin validate .",
