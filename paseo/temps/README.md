@@ -8,7 +8,7 @@ auto-fix works, and what it reads and sends.
 ## Install
 
 ```sh
-paseo plugin install git:gotempsh/temps-ade-plugins --path paseo/temps-preview
+paseo plugin install git:gotempsh/temps-ade-plugins --path paseo/temps
 ```
 
 Needs Paseo 0.21.6 or later, with plugins turned on. Reinstall the same way to update. Agents
@@ -51,10 +51,10 @@ server, from the daemon side.
 From the repository root:
 
 ```sh
-bun install && (cd paseo/temps-preview && bun install)
+bun install && (cd paseo/temps && bun install)
 bun test                                  # includes this plugin's handler tests
-(cd paseo/temps-preview && npx tsc -p .)
-paseo plugin install "$PWD/paseo/temps-preview"   # a local copy, for trying changes
+(cd paseo/temps && npx tsc -p .)
+paseo plugin install "$PWD/paseo/temps"   # a local copy, for trying changes
 ```
 
 `server/temps-client/` is generated from `packages/temps-client` by `scripts/sync-client.mjs`.

@@ -1,10 +1,14 @@
 # Changelog
 
-## 0.9.1
+## 0.9.3
+
+- Moved to github.com/gotempsh/orca-temps. The old address redirects, and the plugin id is unchanged.
+
+## 0.9.2
 
 - Renamed to Temps.sh. The plugin id is unchanged, so existing installs update in place.
 
-## 0.9.0
+## 0.9.1
 
 First public release.
 
@@ -19,6 +23,7 @@ First public release.
   cap and no error handed out twice.
 - Several Temps instances, browser sign-in or a pasted API token, and project linking from the
   repository's git remote.
-- Temps tools for new agents: status, errors, error details, build failure, analytics,
-  performance and traces.
-- Fix with agent: select errors and start one agent on all of them.
+- Agent prompts fit Orca's 4096-character limit: the first errors keep trimmed stack traces and
+  the rest are listed by name.
+
+Versions 0.5.0 to 0.9.0 were private previews.

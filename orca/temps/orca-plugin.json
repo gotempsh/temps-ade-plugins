@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "temps-preview",
   "name": "Temps.sh",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",
   "icon": "assets/icon.png",
   "author": {
@@ -11,7 +11,7 @@
     "url": "https://temps.sh"
   },
   "homepage": "https://temps.sh",
-  "repository": "https://github.com/gotempsh/orca-temps-preview",
+  "repository": "https://github.com/gotempsh/orca-temps",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.274"

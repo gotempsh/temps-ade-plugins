@@ -17,7 +17,7 @@ jobs:
       - name: Install
         run: |
           bun install --frozen-lockfile
-          (cd paseo/temps-preview && bun install --frozen-lockfile)
+          (cd paseo/temps && bun install --frozen-lockfile)
       - name: Release readiness
         run: node scripts/check-release.mjs
       - name: Tests
@@ -27,4 +27,4 @@ jobs:
         # typecheck and harness tests run locally (scripts/release.sh), not here.
         run: |
           (cd packages/temps-client && bunx tsc -p . --noEmit)
-          (cd paseo/temps-preview && bunx tsc -p . --noEmit)
+          (cd paseo/temps && bunx tsc -p . --noEmit)

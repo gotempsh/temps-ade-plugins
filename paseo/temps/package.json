@@ -1,12 +1,12 @@
 {
   "name": "@temps-ade/paseo-temps-preview",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "type": "module",
   "description": "The linked Temps project at a glance: deploy status, traffic, page speed, errors and traces, with quick actions that start agents to fix them.",
   "license": "MIT",
   "homepage": "https://temps.sh",
-  "repository": { "type": "git", "url": "https://github.com/gotempsh/temps-ade-plugins.git", "directory": "paseo/temps-preview" },
+  "repository": { "type": "git", "url": "https://github.com/gotempsh/temps-ade-plugins.git", "directory": "paseo/temps" },
   "files": [
     "paseo-plugin.json",
     "index.client.tsx",

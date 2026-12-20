@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const src = join(root, 'packages/temps-client/src')
-export const TARGETS = ['orca/temps-preview/src/temps-client', 'paseo/temps-preview/server/temps-client']
+export const TARGETS = ['orca/temps/src/temps-client', 'paseo/temps/server/temps-client']
 
 for (const target of TARGETS) {
   const dest = join(root, target)

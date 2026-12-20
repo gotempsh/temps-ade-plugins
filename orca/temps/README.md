@@ -28,7 +28,7 @@ trimmed stack traces and list the rest by name.
 ## Install
 
 ```sh
-orca plugin install gotempsh/orca-temps-preview
+orca plugin install gotempsh/orca-temps
 orca plugin update gotempsh.temps-preview   # later, for new versions
 ```
 

@@ -3,9 +3,9 @@
 //   bun scripts/live/check.ts /tmp/temps-ade-it.json
 import { readFileSync } from 'node:fs'
 import { TempsClient, memoryStore, phaseOf, type TempsInstance } from '../../packages/temps-client/src'
-import { TempsCore, type CoreHost } from '../../orca/temps-preview/src/core'
-import { createHandlers } from '../../paseo/temps-preview/server/handlers'
-import { statusView } from '../../paseo/temps-preview/shared/contracts'
+import { TempsCore, type CoreHost } from '../../orca/temps/src/core'
+import { createHandlers } from '../../paseo/temps/server/handlers'
+import { statusView } from '../../paseo/temps/shared/contracts'
 
 const seed = JSON.parse(readFileSync(process.argv[2] ?? '/tmp/temps-ade-it.json', 'utf8')) as {
   serverUrl: string; keyFile: string; projectSlug: string; projectId: number; branch: string; environmentId: number
